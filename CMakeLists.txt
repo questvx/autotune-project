@@ -146,4 +146,16 @@ if(BUILD_TESTING)
         NAME StatefulCorrectionDiagnostics
         COMMAND StatefulCorrectionDiagnostics
     )
+
+    add_executable(
+        StatefulTransposeDiagnostics
+        tests/StatefulTransposeDiagnostics.cpp
+        src/dsp/pitchShifter/FullBandPitchShifter.cpp
+    )
+    target_include_directories(StatefulTransposeDiagnostics PRIVATE src)
+    target_link_libraries(StatefulTransposeDiagnostics PRIVATE juce::juce_dsp)
+    add_test(
+        NAME StatefulTransposeDiagnostics
+        COMMAND StatefulTransposeDiagnostics
+    )
 endif()

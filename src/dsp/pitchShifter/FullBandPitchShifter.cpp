@@ -6,6 +6,8 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <memory>
+#include <utility>
 #include <vector>
 
 namespace
@@ -264,4 +266,106 @@ std::vector<float> FullBandPitchShifter::processInterleaved(
     }
 
     return shifted;
+}
+
+struct FullBandPitchShifterStream::Impl
+{
+    Impl(unsigned int configuredChannelCount, int configuredSemitones)
+        : channelCount(configuredChannelCount),
+          semitones(configuredSemitones),
+          valid((channelCount == 1 || channelCount == 2) &&
+                semitones >= -12 &&
+                semitones <= 12)
+    {
+    }
+
+    bool processBlock(
+        const std::vector<float>& interleavedInput,
+        std::vector<float>& output)
+    {
+        output.clear();
+        if (!valid || finished || failed ||
+            interleavedInput.size() % channelCount != 0 ||
+            interleavedInput.size() >
+                inputSamples.max_size() - inputSamples.size())
+        {
+            return false;
+        }
+
+        for (const float sample : interleavedInput)
+        {
+            if (!std::isfinite(sample))
+                return false;
+        }
+
+        inputSamples.insert(
+            inputSamples.end(),
+            interleavedInput.begin(),
+            interleavedInput.end());
+        return true;
+    }
+
+    bool finish(std::vector<float>& output)
+    {
+        output.clear();
+        if (!valid || finished || failed)
+            return false;
+
+        finished = true;
+        if (inputSamples.empty())
+            return true;
+
+        output = FullBandPitchShifter::processInterleaved(
+            inputSamples,
+            channelCount,
+            semitones);
+        if (output.size() != inputSamples.size())
+        {
+            output.clear();
+            failed = true;
+            return false;
+        }
+
+        return true;
+    }
+
+    unsigned int channelCount;
+    int semitones;
+    bool valid;
+    bool finished = false;
+    bool failed = false;
+    std::vector<float> inputSamples;
+};
+
+FullBandPitchShifterStream::FullBandPitchShifterStream(
+    unsigned int channelCount,
+    int semitones)
+    : impl(std::make_unique<Impl>(channelCount, semitones))
+{
+}
+
+FullBandPitchShifterStream::~FullBandPitchShifterStream() = default;
+
+FullBandPitchShifterStream::FullBandPitchShifterStream(
+    FullBandPitchShifterStream&&) noexcept = default;
+
+FullBandPitchShifterStream& FullBandPitchShifterStream::operator=(
+    FullBandPitchShifterStream&&) noexcept = default;
+
+bool FullBandPitchShifterStream::isValid() const
+{
+    return impl != nullptr && impl->valid;
+}
+
+bool FullBandPitchShifterStream::processBlock(
+    const std::vector<float>& interleavedInput,
+    std::vector<float>& output)
+{
+    return impl != nullptr &&
+        impl->processBlock(interleavedInput, output);
+}
+
+bool FullBandPitchShifterStream::finish(std::vector<float>& output)
+{
+    return impl != nullptr && impl->finish(output);
 }

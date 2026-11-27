@@ -410,3 +410,27 @@ Ograniczenia:
   długością utworu oraz wykonuje alokacje. Nie należy wywoływać go
   bezpośrednio w audio callbacku; przed integracją potrzebne będą
   ograniczone bufory i bezpieczna kolejka/worker.
+
+11. Stanowy transpose pełnopasmowy w blokach [PRZYGOTOWANIE PLAYBACKU]
+---------------------------------------------------------------------
+Cel:
+Przyjmować kolejne fragmenty mono lub stereo i zachować wynik transpose
+niezależny od rozmiaru bloków wejściowych.
+
+Implementacja:
+- FullBandPitchShifterStream buforuje kolejne bloki i przy finish()
+  renderuje je tym samym algorytmem co pełnobuforowy FullBandPitchShifter.
+- Obsługiwany jest ten sam zakres półtonów -12..+12 i 1 lub 2 kanały.
+- Pusty strumień jest poprawny; niepoprawne ustawienia są odrzucane.
+
+Weryfikacja:
+- StatefulTransposeDiagnostics porównuje wynik mono i stereo z rendererem
+  pełnobuforowym dla bloków 64, 512 próbek i nieregularnej sekwencji.
+- Weryfikowany jest także brak zmiany sygnału przy 0 półtonach oraz
+  poprawna obsługa pustego i niepoprawnego strumienia.
+
+Ograniczenia:
+- Bloki wejściowe są buforowane do finish(); ten procesor nie dostarcza
+  próbek gotowych do odtworzenia podczas processBlock().
+- Pamięć rośnie z długością pliku, a renderowanie alokuje bufory.
+  Wywoływać z worker/pre-render, nie z audio callbacku.
