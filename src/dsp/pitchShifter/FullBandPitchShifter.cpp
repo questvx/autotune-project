@@ -212,8 +212,14 @@ std::vector<float> FullBandPitchShifter::processInterleaved(
                 const float window = hannWindow(i);
                 output[channel][outputIndex] +=
                     fftBuffer[i] * window;
-                windowSum[outputIndex] += window * window;
             }
+        }
+
+        for (size_t i = 0; i < fftSize; ++i)
+        {
+            const size_t outputIndex = outputStart + i;
+            const float window = hannWindow(i);
+            windowSum[outputIndex] += window * window;
         }
 
         previousReferencePhase = referencePhase;

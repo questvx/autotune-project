@@ -126,4 +126,14 @@ if(BUILD_TESTING)
         PitchAnalysisDiagnostics
         PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
     )
+
+    add_executable(
+        AudioBlockDiagnostics
+        tests/AudioBlockDiagnostics.cpp
+        src/dsp/pitchShifter/FullBandPitchShifter.cpp
+    )
+    target_include_directories(AudioBlockDiagnostics PRIVATE src)
+    target_link_libraries(AudioBlockDiagnostics PRIVATE juce::juce_dsp)
+    add_test(NAME AudioBlockDiagnostics COMMAND AudioBlockDiagnostics)
+
 endif()
