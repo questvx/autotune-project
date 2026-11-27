@@ -136,4 +136,14 @@ if(BUILD_TESTING)
     target_link_libraries(AudioBlockDiagnostics PRIVATE juce::juce_dsp)
     add_test(NAME AudioBlockDiagnostics COMMAND AudioBlockDiagnostics)
 
+    add_executable(
+        StatefulCorrectionDiagnostics
+        tests/StatefulCorrectionDiagnostics.cpp
+        ${AUTO_TUNE_CORE_SOURCES}
+    )
+    target_include_directories(StatefulCorrectionDiagnostics PRIVATE src)
+    add_test(
+        NAME StatefulCorrectionDiagnostics
+        COMMAND StatefulCorrectionDiagnostics
+    )
 endif()

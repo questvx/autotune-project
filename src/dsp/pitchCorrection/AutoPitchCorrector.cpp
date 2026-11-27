@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 #include <vector>
 
 namespace
@@ -253,6 +254,664 @@ std::vector<float> renderChannelWithSharedDiagnostics(
 
     return output;
 }
+}
+
+struct AutoPitchCorrectorStream::Impl
+{
+    struct PendingFrame
+    {
+        size_t start = 0;
+        std::vector<std::vector<float>> channels;
+        PitchAnalysisResult analysis;
+        TrackedPitchFrame rawTrack;
+    };
+
+    Impl(
+        unsigned int configuredChannelCount,
+        unsigned int configuredReferenceChannel,
+        float configuredSampleRate,
+        const Scale& configuredScale,
+        size_t configuredFrameSize,
+        size_t configuredHopSize,
+        float configuredMinFrequency,
+        float configuredMaxFrequency,
+        float configuredRetuneSpeed,
+        bool configuredPhaseAlignmentEnabled,
+        bool configuredPhaseContinuityEnabled,
+        float configuredFlexTune,
+        float configuredNaturalVibrato,
+        float configuredHumanize)
+        : channelCount(configuredChannelCount),
+          referenceChannel(configuredReferenceChannel),
+          sampleRate(configuredSampleRate),
+          scale(configuredScale),
+          frameSize(configuredFrameSize),
+          hopSize(configuredHopSize),
+          minFrequency(configuredMinFrequency),
+          maxFrequency(configuredMaxFrequency),
+          retuneSpeed(configuredRetuneSpeed),
+          phaseAlignmentEnabled(configuredPhaseAlignmentEnabled),
+          phaseContinuityEnabled(configuredPhaseContinuityEnabled),
+          flexTune(configuredFlexTune),
+          naturalVibrato(configuredNaturalVibrato),
+          humanize(configuredHumanize),
+          correctionSmoother(configuredRetuneSpeed)
+    {
+        valid =
+            (channelCount == 1 || channelCount == 2) &&
+            referenceChannel < channelCount &&
+            std::isfinite(sampleRate) &&
+            sampleRate > 0.0f &&
+            frameSize > 0 &&
+            frameSize <= static_cast<size_t>(
+                std::numeric_limits<int>::max()) &&
+            hopSize > 0 &&
+            hopSize <= frameSize &&
+            std::isfinite(minFrequency) &&
+            minFrequency > 0.0f &&
+            std::isfinite(maxFrequency) &&
+            maxFrequency > minFrequency &&
+            std::isfinite(retuneSpeed) &&
+            retuneSpeed > 0.0f &&
+            retuneSpeed <= 1.0f &&
+            std::isfinite(flexTune) &&
+            flexTune >= 0.0f &&
+            flexTune <= 1.0f &&
+            std::isfinite(naturalVibrato) &&
+            naturalVibrato >= 0.0f &&
+            naturalVibrato <= 1.0f &&
+            std::isfinite(humanize) &&
+            humanize >= 0.0f &&
+            humanize <= 1.0f;
+        if (valid)
+        {
+            vibratoBaselineAlpha = 1.0f - std::exp(
+                -2.0f * static_cast<float>(std::acos(-1.0)) * 2.0f *
+                static_cast<float>(hopSize) / sampleRate);
+        }
+    }
+
+    bool processBlock(
+        const std::vector<float>& interleavedInput,
+        AutoPitchCorrectionResult& output)
+    {
+        output = {};
+        if (!valid || finished || failed ||
+            interleavedInput.size() % channelCount != 0 ||
+            interleavedInput.size() >
+                inputSamples.max_size() - inputSamples.size())
+        {
+            return false;
+        }
+
+        for (const float sample : interleavedInput)
+        {
+            if (!std::isfinite(sample))
+                return false;
+        }
+
+        inputSamples.insert(
+            inputSamples.end(),
+            interleavedInput.begin(),
+            interleavedInput.end());
+        receivedFrames += interleavedInput.size() / channelCount;
+
+        while (nextFrameStart <= receivedFrames &&
+               frameSize <= receivedFrames - nextFrameStart)
+        {
+            PendingFrame frame = makeFrame(nextFrameStart);
+            if (!acceptFrame(std::move(frame), output))
+            {
+                failed = true;
+                return false;
+            }
+
+            if (nextFrameStart >
+                std::numeric_limits<size_t>::max() - hopSize)
+            {
+                failed = true;
+                return false;
+            }
+            nextFrameStart += hopSize;
+        }
+
+        return true;
+    }
+
+    bool finish(AutoPitchCorrectionResult& output)
+    {
+        output = {};
+        if (!valid || finished || failed)
+            return false;
+
+        if (receivedFrames == 0)
+        {
+            finished = true;
+            return true;
+        }
+
+        size_t frameCount = 1;
+        if (receivedFrames > frameSize)
+        {
+            const size_t remaining =
+                receivedFrames - frameSize;
+            frameCount += remaining / hopSize +
+                (remaining % hopSize == 0 ? 0 : 1);
+        }
+
+        const size_t targetFrameStart =
+            (frameCount - 1) * hopSize;
+        while (nextFrameStart <= targetFrameStart)
+        {
+            PendingFrame frame = makeFrame(nextFrameStart);
+            if (!acceptFrame(std::move(frame), output))
+            {
+                failed = true;
+                return false;
+            }
+
+            if (nextFrameStart >
+                std::numeric_limits<size_t>::max() - hopSize)
+            {
+                failed = true;
+                return false;
+            }
+            nextFrameStart += hopSize;
+        }
+
+        if (hasPendingFrame)
+        {
+            const TrackedPitchFrame tracked =
+                stabilizer.process(pendingFrame.rawTrack);
+            if (!renderFrame(pendingFrame, tracked, output))
+            {
+                failed = true;
+                return false;
+            }
+            hasPendingFrame = false;
+        }
+
+        if (!emitAvailable(receivedFrames, output))
+        {
+            failed = true;
+            return false;
+        }
+
+        finished = true;
+        return true;
+    }
+
+    PendingFrame makeFrame(size_t start)
+    {
+        PendingFrame frame;
+        frame.start = start;
+        frame.channels.assign(
+            channelCount,
+            std::vector<float>(frameSize, 0.0f));
+        for (size_t i = 0; i < frameSize; ++i)
+        {
+            const size_t inputFrame = start + i;
+            if (inputFrame >= receivedFrames)
+                break;
+
+            for (size_t channel = 0; channel < channelCount; ++channel)
+            {
+                frame.channels[channel][i] =
+                    inputSamples[inputFrame * channelCount + channel];
+            }
+        }
+
+        AudioFrame referenceFrame;
+        referenceFrame.frameSamples = frame.channels[referenceChannel];
+        frame.analysis = pitchAnalyzer.analyze(
+            referenceFrame,
+            sampleRate,
+            minFrequency,
+            maxFrequency,
+            scale);
+        frame.rawTrack = PitchFrameStabilizer::makeTrackedFrame(
+            frame.analysis,
+            minFrequency,
+            maxFrequency);
+        return frame;
+    }
+
+    bool acceptFrame(
+        PendingFrame frame,
+        AutoPitchCorrectionResult& output)
+    {
+        if (!hasPendingFrame)
+        {
+            pendingFrame = std::move(frame);
+            hasPendingFrame = true;
+            return true;
+        }
+
+        TrackedPitchFrame tracked;
+        if (hasPreviousRawTrack)
+        {
+            tracked = PitchFrameStabilizer::stabilizeLocalFrame(
+                &previousRawTrack,
+                pendingFrame.rawTrack,
+                &frame.rawTrack);
+        }
+        else
+        {
+            tracked = pendingFrame.rawTrack;
+        }
+        tracked = stabilizer.process(tracked);
+
+        const TrackedPitchFrame completedRawTrack =
+            pendingFrame.rawTrack;
+        if (!renderFrame(pendingFrame, tracked, output))
+            return false;
+
+        previousRawTrack = completedRawTrack;
+        hasPreviousRawTrack = true;
+        pendingFrame = std::move(frame);
+        hasPendingFrame = true;
+        return true;
+    }
+
+    bool renderFrame(
+        const PendingFrame& frame,
+        const TrackedPitchFrame& tracked,
+        AutoPitchCorrectionResult& result)
+    {
+        PitchCorrectionFrameDiagnostics diagnostics;
+        diagnostics.trackedFrequency = tracked.frequency;
+        diagnostics.confidence = frame.analysis.pitchResult.correlation;
+        diagnostics.targetMidi = tracked.targetNote.midi;
+        diagnostics.targetFrequency = tracked.targetFrequency;
+        diagnostics.smoothedTargetFrequency = tracked.targetFrequency;
+        diagnostics.voiced = tracked.voiced;
+
+        const float targetCorrection = tracked.voiced
+            ? PitchCorrection::calculate(
+                1200.0f * std::log2(
+                    tracked.frequency / tracked.targetFrequency))
+            : 0.0f;
+        diagnostics.requestedCorrectionCents = targetCorrection;
+
+        float humanizeProgress = 0.0f;
+        if (tracked.voiced)
+        {
+            if (humanizeTargetMidi != tracked.targetNote.midi)
+            {
+                humanizeTargetMidi = tracked.targetNote.midi;
+                humanizeNoteFrames = 0;
+            }
+
+            const float noteDurationSeconds =
+                static_cast<float>(humanizeNoteFrames) *
+                static_cast<float>(hopSize) / sampleRate;
+            humanizeProgress = std::max(
+                0.0f,
+                std::min(
+                    1.0f,
+                    (noteDurationSeconds - humanizeStartSeconds) /
+                        (humanizeFullEffectSeconds -
+                         humanizeStartSeconds)));
+            ++humanizeNoteFrames;
+        }
+        else
+        {
+            humanizeTargetMidi = -1;
+            humanizeNoteFrames = 0;
+        }
+
+        float preservedVibratoCents = 0.0f;
+        if (tracked.voiced &&
+            naturalVibrato > 0.0f &&
+            tracked.targetFrequency > 0.0f)
+        {
+            const float pitchDeviationCents =
+                1200.0f * std::log2(
+                    tracked.frequency / tracked.targetFrequency);
+            if (!hasVibratoBaseline ||
+                vibratoTargetMidi != tracked.targetNote.midi)
+            {
+                vibratoBaselineCents = pitchDeviationCents;
+                vibratoTargetMidi = tracked.targetNote.midi;
+                hasVibratoBaseline = true;
+            }
+            else
+            {
+                vibratoBaselineCents += vibratoBaselineAlpha *
+                    (pitchDeviationCents - vibratoBaselineCents);
+                preservedVibratoCents =
+                    (pitchDeviationCents - vibratoBaselineCents) *
+                    naturalVibrato;
+            }
+        }
+        else
+        {
+            hasVibratoBaseline = false;
+            vibratoTargetMidi = -1;
+        }
+        diagnostics.preservedVibratoCents = preservedVibratoCents;
+
+        const float vibratoAwareCorrection =
+            targetCorrection + preservedVibratoCents;
+        const float humanizedRetuneSpeed = retuneSpeed *
+            (1.0f - maximumHumanizeSpeedReduction *
+                humanize * humanizeProgress);
+        const float smoothedCorrection =
+            correctionSmoother.process(
+                applyFlexTune(vibratoAwareCorrection, flexTune),
+                humanizedRetuneSpeed);
+        diagnostics.smoothedCorrectionCents = smoothedCorrection;
+
+        const float ratio = std::pow(
+            2.0f,
+            smoothedCorrection / 1200.0f);
+        if (!std::isfinite(ratio) || ratio <= 0.0f)
+            return false;
+
+        const bool needsPitchShift = tracked.voiced &&
+            std::abs(smoothedCorrection) >
+                minimumEffectiveCorrectionCents;
+        std::vector<std::vector<float>> correctedFrames =
+            frame.channels;
+        if (needsPitchShift)
+        {
+            const float periodValue =
+                sampleRate / tracked.frequency;
+            if (!std::isfinite(periodValue) ||
+                periodValue < 1.0f ||
+                periodValue > static_cast<float>(
+                    std::numeric_limits<int>::max()))
+            {
+                return false;
+            }
+
+            const int period = static_cast<int>(std::round(periodValue));
+            const std::vector<int> pitchMarks = PitchMarks::detect(
+                frame.channels[referenceChannel],
+                tracked.frequency,
+                sampleRate);
+            for (size_t channel = 0; channel < channelCount; ++channel)
+            {
+                correctedFrames[channel] = PSOLAProcessor::process(
+                    frame.channels[channel],
+                    pitchMarks,
+                    ratio,
+                    period);
+                if (correctedFrames[channel].size() != frameSize)
+                    return false;
+            }
+        }
+
+        const size_t outputEnd = frame.start + frameSize;
+        if (outputEnd > overlapWindowSum.size())
+        {
+            overlapWindowSum.resize(outputEnd, 0.0f);
+            referenceOverlapSamples.resize(outputEnd, 0.0f);
+            if (outputEnd >
+                std::numeric_limits<size_t>::max() / channelCount)
+            {
+                return false;
+            }
+            overlapSamples.resize(outputEnd * channelCount, 0.0f);
+        }
+
+        PhaseAlignmentResult phaseAlignment =
+            needsPitchShift && phaseAlignmentEnabled
+            ? findPhaseAlignment(
+                correctedFrames[referenceChannel],
+                referenceOverlapSamples,
+                overlapWindowSum,
+                frame.start,
+                tracked.targetFrequency,
+                sampleRate)
+            : PhaseAlignmentResult{};
+
+        if (phaseContinuityEnabled &&
+            needsPitchShift &&
+            phaseAlignmentEnabled &&
+            phaseAlignment.valid)
+        {
+            if (hasPreviousUnwrappedPhaseShift)
+            {
+                constexpr float lowCorrelation = 0.85f;
+                constexpr float fullCorrelation = 0.98f;
+                const float measuredWeight = std::max(
+                    0.0f,
+                    std::min(
+                        1.0f,
+                        (phaseAlignment.correlation - lowCorrelation) /
+                            (fullCorrelation - lowCorrelation)));
+                const float outputFrequency = tracked.frequency * ratio;
+                const float phasePeriod = sampleRate / outputFrequency;
+                const float expectedShift =
+                    previousUnwrappedPhaseShift +
+                    static_cast<float>(hopSize) *
+                        (1.0f - 1.0f / ratio);
+                const float measuredShift =
+                    static_cast<float>(phaseAlignment.shiftSamples) +
+                    std::round(
+                        (expectedShift -
+                         static_cast<float>(
+                             phaseAlignment.shiftSamples)) /
+                        phasePeriod) *
+                        phasePeriod;
+                const float regularizedShift =
+                    expectedShift +
+                    measuredWeight * (measuredShift - expectedShift);
+                const int periodSamples =
+                    static_cast<int>(std::round(phasePeriod));
+                int wrappedShift = static_cast<int>(std::round(
+                    regularizedShift -
+                    std::round(regularizedShift / phasePeriod) *
+                        phasePeriod));
+                while (wrappedShift >
+                       phaseAlignment.searchLimitSamples)
+                {
+                    wrappedShift -= periodSamples;
+                }
+                while (wrappedShift <
+                       -phaseAlignment.searchLimitSamples)
+                {
+                    wrappedShift += periodSamples;
+                }
+                phaseAlignment.shiftSamples = wrappedShift;
+                phaseAlignment.correlation = phaseCorrelationAtShift(
+                    correctedFrames[referenceChannel],
+                    referenceOverlapSamples,
+                    overlapWindowSum,
+                    frame.start,
+                    phaseAlignment.searchLimitSamples,
+                    phaseAlignment.shiftSamples);
+                previousUnwrappedPhaseShift =
+                    static_cast<float>(phaseAlignment.shiftSamples) +
+                    std::round(
+                        (regularizedShift -
+                         static_cast<float>(
+                             phaseAlignment.shiftSamples)) /
+                        phasePeriod) *
+                        phasePeriod;
+            }
+            else
+            {
+                previousUnwrappedPhaseShift =
+                    static_cast<float>(phaseAlignment.shiftSamples);
+            }
+            hasPreviousUnwrappedPhaseShift = true;
+        }
+        else
+        {
+            hasPreviousUnwrappedPhaseShift = false;
+        }
+
+        diagnostics.pitchShiftApplied = needsPitchShift;
+        diagnostics.pitchRatio = needsPitchShift ? ratio : 1.0f;
+        diagnostics.phaseShiftSamples = phaseAlignment.shiftSamples;
+        diagnostics.phaseShiftSearchLimitSamples =
+            phaseAlignment.searchLimitSamples;
+        diagnostics.phaseAlignmentCorrelation = phaseAlignment.correlation;
+        diagnostics.phaseAlignmentValid = phaseAlignment.valid;
+        diagnostics.phaseShiftAtSearchLimit = phaseAlignment.valid &&
+            std::abs(phaseAlignment.shiftSamples) ==
+                phaseAlignment.searchLimitSamples;
+
+        const long long frameLength =
+            static_cast<long long>(frameSize);
+        for (size_t i = 0; i < frameSize; ++i)
+        {
+            const size_t outputIndex = frame.start + i;
+            const size_t shiftedIndex = static_cast<size_t>(
+                (static_cast<long long>(i) +
+                 phaseAlignment.shiftSamples + frameLength) %
+                frameLength);
+            const float window = PSOLAGrain::hannWindow(i, frameSize);
+            referenceOverlapSamples[outputIndex] +=
+                correctedFrames[referenceChannel][shiftedIndex] * window;
+            overlapWindowSum[outputIndex] += window;
+            for (size_t channel = 0; channel < channelCount; ++channel)
+            {
+                overlapSamples[outputIndex * channelCount + channel] +=
+                    correctedFrames[channel][shiftedIndex] * window;
+            }
+        }
+
+        result.frameAnalysis.push_back(frame.analysis);
+        result.frameDiagnostics.push_back(diagnostics);
+        return emitAvailable(
+            std::min(receivedFrames, frame.start + hopSize),
+            result);
+    }
+
+    bool emitAvailable(
+        size_t readyEnd,
+        AutoPitchCorrectionResult& output)
+    {
+        readyEnd = std::min(readyEnd, receivedFrames);
+        if (readyEnd < emittedFrames)
+            return false;
+
+        const size_t availableFrames = readyEnd - emittedFrames;
+        if (availableFrames >
+            output.samples.max_size() / channelCount)
+        {
+            return false;
+        }
+        output.samples.reserve(availableFrames * channelCount);
+        for (size_t frame = emittedFrames; frame < readyEnd; ++frame)
+        {
+            if (frame >= overlapWindowSum.size() ||
+                overlapWindowSum[frame] <=
+                    std::numeric_limits<float>::epsilon())
+            {
+                return false;
+            }
+            for (size_t channel = 0; channel < channelCount; ++channel)
+            {
+                output.samples.push_back(
+                    overlapSamples[frame * channelCount + channel] /
+                    overlapWindowSum[frame]);
+            }
+        }
+        emittedFrames = readyEnd;
+        return true;
+    }
+
+    unsigned int channelCount;
+    unsigned int referenceChannel;
+    float sampleRate;
+    Scale scale;
+    size_t frameSize;
+    size_t hopSize;
+    float minFrequency;
+    float maxFrequency;
+    float retuneSpeed;
+    bool phaseAlignmentEnabled;
+    bool phaseContinuityEnabled;
+    float flexTune;
+    float naturalVibrato;
+    float humanize;
+    bool valid = false;
+    bool finished = false;
+    bool failed = false;
+    PitchAnalyzer pitchAnalyzer;
+    PitchFrameStabilizerState stabilizer;
+    RetuneSpeed correctionSmoother;
+    std::vector<float> inputSamples;
+    size_t receivedFrames = 0;
+    size_t nextFrameStart = 0;
+    size_t emittedFrames = 0;
+    std::vector<float> overlapSamples;
+    std::vector<float> referenceOverlapSamples;
+    std::vector<float> overlapWindowSum;
+    PendingFrame pendingFrame;
+    bool hasPendingFrame = false;
+    TrackedPitchFrame previousRawTrack;
+    bool hasPreviousRawTrack = false;
+    bool hasPreviousUnwrappedPhaseShift = false;
+    float previousUnwrappedPhaseShift = 0.0f;
+    bool hasVibratoBaseline = false;
+    int vibratoTargetMidi = -1;
+    float vibratoBaselineCents = 0.0f;
+    float vibratoBaselineAlpha = 0.0f;
+    int humanizeTargetMidi = -1;
+    size_t humanizeNoteFrames = 0;
+};
+
+AutoPitchCorrectorStream::AutoPitchCorrectorStream(
+    unsigned int channelCount,
+    unsigned int referenceChannel,
+    float sampleRate,
+    const Scale& scale,
+    size_t frameSize,
+    size_t hopSize,
+    float minFrequency,
+    float maxFrequency,
+    float retuneSpeed,
+    bool phaseAlignmentEnabled,
+    bool phaseContinuityEnabled,
+    float flexTune,
+    float naturalVibrato,
+    float humanize)
+    : impl(std::make_unique<Impl>(
+          channelCount,
+          referenceChannel,
+          sampleRate,
+          scale,
+          frameSize,
+          hopSize,
+          minFrequency,
+          maxFrequency,
+          retuneSpeed,
+          phaseAlignmentEnabled,
+          phaseContinuityEnabled,
+          flexTune,
+          naturalVibrato,
+          humanize))
+{
+}
+
+AutoPitchCorrectorStream::~AutoPitchCorrectorStream() = default;
+AutoPitchCorrectorStream::AutoPitchCorrectorStream(
+    AutoPitchCorrectorStream&&) noexcept = default;
+AutoPitchCorrectorStream& AutoPitchCorrectorStream::operator=(
+    AutoPitchCorrectorStream&&) noexcept = default;
+
+bool AutoPitchCorrectorStream::isValid() const
+{
+    return impl != nullptr && impl->valid;
+}
+
+bool AutoPitchCorrectorStream::processBlock(
+    const std::vector<float>& interleavedInput,
+    AutoPitchCorrectionResult& output)
+{
+    return impl != nullptr &&
+        impl->processBlock(interleavedInput, output);
+}
+
+bool AutoPitchCorrectorStream::finish(
+    AutoPitchCorrectionResult& output)
+{
+    return impl != nullptr && impl->finish(output);
 }
 
 AutoPitchCorrectionResult AutoPitchCorrector::processInterleaved(
