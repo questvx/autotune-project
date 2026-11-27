@@ -404,12 +404,11 @@ Weryfikacja:
   StatefulCorrectionDiagnostics, PitchAnalysisDiagnostics i PSOLADiagnostics.
 
 Ograniczenia:
-- To jest stanowy rdzeń DSP, nie gotowy playback. GUI nie jest jeszcze
-  podłączone do niego.
+- To jest stanowy rdzeń DSP; GUI wywołuje go w workerze podczas renderowania
+  pliku przed playbackiem, nie w callbacku audio.
 - Procesor nadal przechowuje bufory wejścia i overlap-add rosnące z
   długością utworu oraz wykonuje alokacje. Nie należy wywoływać go
-  bezpośrednio w audio callbacku; przed integracją potrzebne będą
-  ograniczone bufory i bezpieczna kolejka/worker.
+  bezpośrednio w audio callbacku; ograniczone bufory nadal są potrzebne.
 
 11. Stanowy transpose pełnopasmowy w blokach [PRZYGOTOWANIE PLAYBACKU]
 ---------------------------------------------------------------------
@@ -434,3 +433,24 @@ Ograniczenia:
   próbek gotowych do odtworzenia podczas processBlock().
 - Pamięć rośnie z długością pliku, a renderowanie alokuje bufory.
   Wywoływać z worker/pre-render, nie z audio callbacku.
+
+12. Integracja playbacku w GUI [MVP]
+------------------------------------
+Implementacja:
+- Renderowanie korekcji i transpose odbywa się w tle przez
+  AutoPitchCorrectorStream i FullBandPitchShifterStream, z blokami wejścia
+  po 4096 ramek.
+- Po udanym eksporcie bufor wyniku jest przekazywany do JUCE
+  AudioTransportSource; GUI udostępnia Play, Pause i Stop.
+- Audio callback odczytuje tylko gotowy bufor. Ustawienia są zablokowane
+  podczas odtwarzania; wybór nowego pliku czyści poprzedni wynik.
+- Brak seek, zmian ustawień w trakcie odtwarzania i wejścia z mikrofonu.
+
+Weryfikacja:
+- Zbudować AutoTuneStandalone oraz wszystkie cele testowe.
+- Uruchomić CTest; ręcznie sprawdzić mono/stereo WAV, Play/Pause/Stop,
+  zakończenie utworu oraz zachowanie eksportu.
+
+Ograniczenia:
+- To jest playback wyniku po pełnym renderze, nie korekcja na żywo.
+- Bufory pełnego pliku i pamięć playbacku nadal zależą od długości nagrania.

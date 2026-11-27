@@ -2,7 +2,7 @@
 
 **An experimental C++20 audio processor** developed as an engineering project. Its goal is to analyze audio pitch and correct intonation by matching detected notes to a selected musical scale.
 
-The project demonstrates practical digital signal processing (DSP), audio data handling, and a modular C++ application structure. It is a command-line prototype, not yet a complete or real-time replacement for commercial autotune software.
+The project demonstrates practical digital signal processing (DSP), audio data handling, and a modular C++ application structure. It includes a command-line example and a JUCE standalone interface; it is not a real-time replacement for commercial autotune software.
 
 ## Features
 
@@ -14,6 +14,7 @@ The project demonstrates practical digital signal processing (DSP), audio data h
 - Experiments with pitch-period marking and pitch shifting using PSOLA (Pitch-Synchronous Overlap-Add) with a Hann window.
 - Automatically corrects voiced audio frame by frame toward the selected scale, with smoothed retuning and overlap-add.
 - Writes the processed signal to a WAV file while preserving the input channel count and stereo image.
+- Plays the rendered mono or stereo result with Play, Pause, and Stop controls.
 
 ## Tech stack
 
@@ -38,7 +39,7 @@ cmake --build build --config Debug --target AutoTuneStandalone
 .\build\AutoTuneStandalone_artefacts\Debug\AutoTune.exe
 ```
 
-The standalone interface uses a compact tuner-style layout. It lets you choose a mono or stereo input WAV and output path, set the root note and major/minor scale, and adjust Retune Speed, Flex Tune, Natural Vibrato, Humanize, and Transpose. The Transpose slider applies a fixed full-band pitch shift from -12 to +12 semitones, with 0 as the default. It runs after automatic pitch correction and does not depend on pitch detection, so it also shifts unvoiced material and other sound in the file; timbre and transients may change. Stereo channels use a shared phase trajectory. Stereo files retain both channels: the channel with greater total energy supplies the shared pitch analysis, and both channels use the same pitch marks, correction ratio, and phase shift to avoid stereo image drift. Flex Tune keeps small pitch deviations more natural: at 100%, correction is suppressed within 30 cents, fades in smoothly from 30 to 60 cents, and remains full above 60 cents. Natural Vibrato preserves a percentage of the detected input vibrato, where 0% flattens it and 100% preserves it fully. Humanize gradually reduces correction response during a sustained note, reaching its full effect after one second; it does not add random pitch variation, and 0% preserves the existing Retune Speed behavior. A waveform preview is shown for the selected audio. Processing runs in the background; WAV files with more than two channels are not supported.
+The standalone interface uses a compact tuner-style layout. It lets you choose a mono or stereo input WAV and output path, set the root note and major/minor scale, and adjust Retune Speed, Flex Tune, Natural Vibrato, Humanize, and Transpose. Processing and export run in the background; after the render completes, Play, Pause, and Stop control playback of the processed audio. Settings are disabled during playback. This is offline pre-render playback, not live correction; seeking and microphone input are not supported. The Transpose slider applies a fixed full-band pitch shift from -12 to +12 semitones, with 0 as the default. It runs after automatic pitch correction and does not depend on pitch detection, so it also shifts unvoiced material and other sound in the file; timbre and transients may change. Stereo channels use a shared phase trajectory. Stereo files retain both channels: the channel with greater total energy supplies the shared pitch analysis, and both channels use the same pitch marks, correction ratio, and phase shift to avoid stereo image drift. Flex Tune keeps small pitch deviations more natural: at 100%, correction is suppressed within 30 cents, fades in smoothly from 30 to 60 cents, and remains full above 60 cents. Natural Vibrato preserves a percentage of the detected input vibrato, where 0% flattens it and 100% preserves it fully. Humanize gradually reduces correction response during a sustained note, reaching its full effect after one second; it does not add random pitch variation, and 0% preserves the existing Retune Speed behavior. A waveform preview is shown for the selected audio. WAV files with more than two channels are not supported.
 
 Input Type and Low Latency are work in progress. They are disabled and do not affect the rendered audio.
 
@@ -93,8 +94,8 @@ external/dr_wav.h                  Bundled WAV library
 - The standalone app and command-line example support mono and stereo WAV files. The command-line example uses a hard-coded input file from the `assets` folder.
 - Analysis settings, scale, and test pitch-shifting values are configured in the source code.
 - PSOLA and per-frame correction are experimental; vocal quality and transitions between changing pitches have not yet been validated.
-- Processing is offline: playback-based processing and microphone input are not supported yet.
-- A stateful block-processing DSP API is available, but the GUI does not use it yet. It currently retains file-sized input/overlap buffers and allocates while processing, so it must run on a worker rather than directly in an audio callback; bounded buffering and callback integration remain future work.
+- Processing is offline: the stateful correction and transpose APIs render on a worker before playback. The audio callback only reads the completed buffer; live correction and microphone input are not supported.
+- DSP processing retains file-sized buffers and allocates while rendering, so it must stay on the worker rather than run in the audio callback. Seeking and changing settings during playback are not supported.
 - Input Type and Low Latency controls are placeholders and remain disabled.
 - PSOLA and per-frame correction are experimental; vocal quality and transitions between changing pitches have not yet been validated across complete recordings.
 
