@@ -519,13 +519,31 @@ void MainComponent::timerCallback()
             const juce::String deviceName = device != nullptr
                 ? device->getName()
                 : juce::String("no output device");
+            const juce::String playbackMetrics =
+                "DSP avg/max " +
+                juce::String(
+                    playbackEngine.getAverageProcessingLoadPercent(),
+                    1) +
+                "/" +
+                juce::String(
+                    playbackEngine.getMaximumBlockProcessingLoadPercent(),
+                    1) +
+                "% | gaps " +
+                juce::String(static_cast<int>(
+                    playbackEngine.getUnderrunFrames())) +
+                "f | min queue " +
+                juce::String(static_cast<int>(
+                    playbackEngine.getMinimumQueuedFrames())) +
+                "f";
             statusLabel.setText(
-                "Playing via " + deviceName + " | peak " +
-                    juce::String(peak, 3) + " | underruns " +
-                    juce::String(
-                        static_cast<int>(
-                            playbackEngine.getUnderrunCount())),
+                playbackMetrics,
                 juce::dontSendNotification);
+            statusLabel.setTooltip(
+                "Playing via " + deviceName + " | " +
+                playbackMetrics + " | output peak " +
+                juce::String(peak, 3) + " | short callbacks " +
+                juce::String(static_cast<int>(
+                    playbackEngine.getUnderrunCount())));
         }
         else
         {

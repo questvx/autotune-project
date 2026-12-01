@@ -4,7 +4,9 @@
 #include "../scale/Scale.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <mutex>
 #include <string>
@@ -52,6 +54,10 @@ public:
     size_t getQueuedFrames() const noexcept;
     size_t getQueueCapacityFrames() const noexcept;
     size_t getUnderrunCount() const noexcept;
+    size_t getUnderrunFrames() const noexcept;
+    size_t getMinimumQueuedFrames() const noexcept;
+    double getAverageProcessingLoadPercent() const noexcept;
+    double getMaximumBlockProcessingLoadPercent() const noexcept;
     bool isOutputEnabled() const noexcept;
 
 private:
@@ -61,6 +67,10 @@ private:
         unsigned int channelCount);
     RealtimePlaybackSettings getSettings() const;
     void setErrorMessage(const std::string& message);
+    void recordBlockTiming(
+        std::chrono::steady_clock::duration processingTime,
+        size_t sourceFrames,
+        double sourceSampleRate) noexcept;
 
     BoundedAudioFrameQueue outputQueue;
     std::thread worker;
@@ -75,5 +85,10 @@ private:
     std::atomic<bool> errorOccurred{false};
     std::atomic<size_t> activeReaders{0};
     std::atomic<size_t> underrunCount{0};
+    std::atomic<size_t> underrunFrames{0};
+    std::atomic<size_t> minimumQueuedFrames{0};
+    std::atomic<uint64_t> processingNanoseconds{0};
+    std::atomic<uint64_t> audioNanoseconds{0};
+    std::atomic<uint64_t> maximumBlockLoadMillionths{0};
     std::atomic<double> outputSampleRate{0.0};
 };

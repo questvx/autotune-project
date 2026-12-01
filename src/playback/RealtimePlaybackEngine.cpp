@@ -179,6 +179,13 @@ bool RealtimePlaybackEngine::start(
     workerFinished.store(false, std::memory_order_release);
     errorOccurred.store(false, std::memory_order_release);
     underrunCount.store(0, std::memory_order_relaxed);
+    underrunFrames.store(0, std::memory_order_relaxed);
+    minimumQueuedFrames.store(
+        outputQueue.capacityFrames(),
+        std::memory_order_relaxed);
+    processingNanoseconds.store(0, std::memory_order_relaxed);
+    audioNanoseconds.store(0, std::memory_order_relaxed);
+    maximumBlockLoadMillionths.store(0, std::memory_order_relaxed);
 
     try
     {
@@ -269,6 +276,16 @@ size_t RealtimePlaybackEngine::read(
         return 0;
     }
 
+    const size_t queuedBeforeRead = outputQueue.availableFrames();
+    size_t minimum = minimumQueuedFrames.load(std::memory_order_relaxed);
+    while (queuedBeforeRead < minimum &&
+           !minimumQueuedFrames.compare_exchange_weak(
+               minimum,
+               queuedBeforeRead,
+               std::memory_order_relaxed))
+    {
+    }
+
     const size_t framesRead = outputQueue.read(
         destinationChannels,
         destinationChannelCount,
@@ -277,6 +294,9 @@ size_t RealtimePlaybackEngine::read(
         !workerFinished.load(std::memory_order_acquire))
     {
         underrunCount.fetch_add(1, std::memory_order_relaxed);
+        underrunFrames.fetch_add(
+            frameCapacity - framesRead,
+            std::memory_order_relaxed);
     }
     activeReaders.fetch_sub(1, std::memory_order_seq_cst);
     return framesRead;
@@ -323,9 +343,98 @@ size_t RealtimePlaybackEngine::getUnderrunCount() const noexcept
     return underrunCount.load(std::memory_order_relaxed);
 }
 
+size_t RealtimePlaybackEngine::getUnderrunFrames() const noexcept
+{
+    return underrunFrames.load(std::memory_order_relaxed);
+}
+
+size_t RealtimePlaybackEngine::getMinimumQueuedFrames() const noexcept
+{
+    return minimumQueuedFrames.load(std::memory_order_relaxed);
+}
+
+double RealtimePlaybackEngine::getAverageProcessingLoadPercent() const noexcept
+{
+    const uint64_t processingTime =
+        processingNanoseconds.load(std::memory_order_relaxed);
+    const uint64_t audioTime =
+        audioNanoseconds.load(std::memory_order_relaxed);
+    return audioTime > 0
+        ? static_cast<double>(processingTime) * 100.0 /
+            static_cast<double>(audioTime)
+        : 0.0;
+}
+
+double RealtimePlaybackEngine::
+    getMaximumBlockProcessingLoadPercent() const noexcept
+{
+    return static_cast<double>(
+        maximumBlockLoadMillionths.load(std::memory_order_relaxed)) /
+        10000.0;
+}
+
 bool RealtimePlaybackEngine::isOutputEnabled() const noexcept
 {
     return outputEnabled.load(std::memory_order_acquire);
+}
+
+void RealtimePlaybackEngine::recordBlockTiming(
+    std::chrono::steady_clock::duration processingTime,
+    size_t sourceFrames,
+    double sourceSampleRate) noexcept
+{
+    const auto processingNs =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            processingTime).count();
+    if (processingNs <= 0 ||
+        sourceFrames == 0 ||
+        !std::isfinite(sourceSampleRate) ||
+        sourceSampleRate <= 0.0)
+    {
+        return;
+    }
+
+    const long double audioNsValue =
+        static_cast<long double>(sourceFrames) /
+        static_cast<long double>(sourceSampleRate) *
+        1000000000.0L;
+    if (audioNsValue <= 0.0L ||
+        audioNsValue >
+            static_cast<long double>(
+                std::numeric_limits<uint64_t>::max()))
+    {
+        return;
+    }
+
+    const uint64_t processingNanosecondsForBlock =
+        static_cast<uint64_t>(processingNs);
+    const uint64_t audioNanosecondsForBlock =
+        static_cast<uint64_t>(audioNsValue);
+    processingNanoseconds.fetch_add(
+        processingNanosecondsForBlock,
+        std::memory_order_relaxed);
+    audioNanoseconds.fetch_add(
+        audioNanosecondsForBlock,
+        std::memory_order_relaxed);
+
+    const long double loadMillionths =
+        static_cast<long double>(processingNanosecondsForBlock) *
+        1000000.0L /
+        static_cast<long double>(audioNanosecondsForBlock);
+    const uint64_t blockLoad = loadMillionths >=
+            static_cast<long double>(
+                std::numeric_limits<uint64_t>::max())
+        ? std::numeric_limits<uint64_t>::max()
+        : static_cast<uint64_t>(loadMillionths);
+    uint64_t maximum =
+        maximumBlockLoadMillionths.load(std::memory_order_relaxed);
+    while (blockLoad > maximum &&
+           !maximumBlockLoadMillionths.compare_exchange_weak(
+               maximum,
+               blockLoad,
+               std::memory_order_relaxed))
+    {
+    }
 }
 
 void RealtimePlaybackEngine::run(
@@ -461,14 +570,20 @@ void RealtimePlaybackEngine::run(
     const size_t requiredPrefillFrames = std::min(
         std::min(prefillFrames, expectedOutputFrames),
         outputQueue.capacityFrames());
-    auto publishSamples = [this, &resampler, channelCount](
-                              const std::vector<float>& samples)
+    auto resampleSamples = [&resampler](
+                               const std::vector<float>& samples,
+                               std::vector<float>& resampledSamples)
     {
-        std::vector<float> resampledSamples;
         return resampler.processBlock(
                    samples,
                    false,
-                   resampledSamples) &&
+                   resampledSamples);
+    };
+    auto publishSamples = [this, channelCount, &resampleSamples](
+                              const std::vector<float>& samples)
+    {
+        std::vector<float> resampledSamples;
+        return resampleSamples(samples, resampledSamples) &&
             enqueueSamples(resampledSamples, channelCount);
     };
 
@@ -530,6 +645,8 @@ void RealtimePlaybackEngine::run(
         const size_t requestedFrames = std::min(
             inputBlockFrames,
             totalFrames - processedFrames);
+        const auto blockProcessingStart =
+            std::chrono::steady_clock::now();
         size_t framesRead = 0;
         if (!reader.readFrames(
                 ioBuffer.data(),
@@ -558,14 +675,30 @@ void RealtimePlaybackEngine::run(
         }
 
         std::vector<float> transposedBlock;
+        std::vector<float> resampledBlock;
         if (!transposer.processBlock(
                 correctedBlock.samples,
                 transposedBlock) ||
-            !publishSamples(transposedBlock))
+            !resampleSamples(transposedBlock, resampledBlock))
         {
             if (!stopRequested.load(std::memory_order_acquire))
             {
                 setErrorMessage("Realtime transpose processing failed.");
+                workerFinished.store(true, std::memory_order_release);
+                readyToPlay.store(true, std::memory_order_release);
+            }
+            return;
+        }
+
+        recordBlockTiming(
+            std::chrono::steady_clock::now() - blockProcessingStart,
+            framesRead,
+            static_cast<double>(sampleRate));
+        if (!enqueueSamples(resampledBlock, channelCount))
+        {
+            if (!stopRequested.load(std::memory_order_acquire))
+            {
+                setErrorMessage("Could not enqueue the processed audio block.");
                 workerFinished.store(true, std::memory_order_release);
                 readyToPlay.store(true, std::memory_order_release);
             }
