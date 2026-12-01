@@ -1,11 +1,15 @@
+#include "dsp/pitchCorrection/AutoPitchCorrector.h"
+#include "dsp/pitchShifter/FullBandPitchShifter.h"
 #include "playback/BoundedAudioFrameQueue.h"
 #include "playback/RealtimePlaybackEngine.h"
+#include "scale/Scale.h"
 #include "wavReader/WavReader.h"
 #include "wavWriter/WavWriter.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
@@ -60,7 +64,9 @@ bool checkQueue()
         queue.availableFrames() == 0;
 }
 
-std::vector<float> makeTone(size_t frameCount)
+std::vector<float> makeTone(
+    size_t frameCount,
+    float frequency = 440.0f)
 {
     std::vector<float> samples(frameCount);
     for (size_t frame = 0; frame < frameCount; ++frame)
@@ -69,7 +75,7 @@ std::vector<float> makeTone(size_t frameCount)
             static_cast<float>(frame) / static_cast<float>(testSampleRate);
         samples[frame] =
             0.35f * std::sin(2.0f * 3.14159265358979323846f *
-                             440.0f * time);
+                             frequency * time);
     }
     return samples;
 }
@@ -262,6 +268,260 @@ bool checkRealtimeEngine(const std::filesystem::path& path)
     return passed;
 }
 
+bool runDspBlockPass(
+    const std::vector<float>& input,
+    size_t blockFrames,
+    std::vector<double>& callbackLoads,
+    std::vector<double>& correctionLoads,
+    std::vector<double>& transposeLoads,
+    uint64_t& correctionNanoseconds,
+    uint64_t& transposeNanoseconds,
+    uint64_t& totalNanoseconds,
+    size_t& outputSamples,
+    bool& outputFinite)
+{
+    if (blockFrames == 0 || input.size() % blockFrames != 0)
+        return false;
+
+    const size_t blockCount = input.size() / blockFrames;
+    const Scale scale(60, ScaleType::Major);
+    AutoPitchCorrectorStream corrector(
+        1,
+        0,
+        static_cast<float>(testSampleRate),
+        scale,
+        2048,
+        512,
+        50.0f,
+        1000.0f,
+        1.0f);
+    FullBandPitchShifterStream transposer(1, 3, 0);
+    if (!corrector.isValid() || !transposer.isValid())
+        return false;
+
+    std::vector<float> inputBlock(blockFrames);
+    const double audioBlockNanoseconds =
+        static_cast<double>(blockFrames) /
+        static_cast<double>(testSampleRate) *
+        1000000000.0;
+
+    for (size_t block = 0; block < blockCount; ++block)
+    {
+        const auto blockStart = std::chrono::steady_clock::now();
+        const auto inputStart = input.begin() +
+            static_cast<std::ptrdiff_t>(block * blockFrames);
+        std::copy(
+            inputStart,
+            inputStart + static_cast<std::ptrdiff_t>(blockFrames),
+            inputBlock.begin());
+
+        AutoPitchCorrectionResult correctedBlock;
+        const auto correctionStart = std::chrono::steady_clock::now();
+        const bool correctionSucceeded =
+            corrector.processBlock(inputBlock, correctedBlock);
+        const auto correctionTime =
+            std::chrono::steady_clock::now() - correctionStart;
+        const auto correctionBlockNanoseconds =
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                correctionTime).count();
+        correctionNanoseconds += static_cast<uint64_t>(
+            correctionBlockNanoseconds);
+        correctionLoads.push_back(
+            static_cast<double>(correctionBlockNanoseconds) *
+            100.0 / audioBlockNanoseconds);
+        if (!correctionSucceeded)
+            return false;
+
+        std::vector<float> transposedBlock;
+        const auto transposeStart = std::chrono::steady_clock::now();
+        const bool transposeSucceeded = transposer.processBlock(
+            correctedBlock.samples,
+            transposedBlock);
+        const auto transposeTime =
+            std::chrono::steady_clock::now() - transposeStart;
+        const auto transposeBlockNanoseconds =
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                transposeTime).count();
+        transposeNanoseconds += static_cast<uint64_t>(
+            transposeBlockNanoseconds);
+        transposeLoads.push_back(
+            static_cast<double>(transposeBlockNanoseconds) *
+            100.0 / audioBlockNanoseconds);
+        if (!transposeSucceeded)
+            return false;
+
+        const auto blockTime = std::chrono::steady_clock::now() - blockStart;
+        const auto processingNanoseconds =
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                blockTime).count();
+        totalNanoseconds += static_cast<uint64_t>(processingNanoseconds);
+        callbackLoads.push_back(
+            static_cast<double>(processingNanoseconds) *
+            100.0 / audioBlockNanoseconds);
+
+        outputSamples += transposedBlock.size();
+        outputFinite = outputFinite &&
+            std::all_of(
+                transposedBlock.begin(),
+                transposedBlock.end(),
+                [](float sample) { return std::isfinite(sample); });
+    }
+
+    AutoPitchCorrectionResult correctionTail;
+    const auto correctionFinishStart = std::chrono::steady_clock::now();
+    const bool correctionFinished = corrector.finish(correctionTail);
+    const auto correctionFinishTime =
+        std::chrono::steady_clock::now() - correctionFinishStart;
+    const auto correctionFinishNanoseconds =
+        static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                correctionFinishTime).count());
+    correctionNanoseconds += correctionFinishNanoseconds;
+    totalNanoseconds += correctionFinishNanoseconds;
+    if (!correctionFinished)
+        return false;
+
+    std::vector<float> transposedTail;
+    const auto transposeTailStart = std::chrono::steady_clock::now();
+    const bool transposeTailSucceeded = transposer.processBlock(
+        correctionTail.samples,
+        transposedTail);
+    const auto transposeTailTime =
+        std::chrono::steady_clock::now() - transposeTailStart;
+    const auto transposeTailNanoseconds =
+        static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                transposeTailTime).count());
+    transposeNanoseconds += transposeTailNanoseconds;
+    totalNanoseconds += transposeTailNanoseconds;
+    if (!transposeTailSucceeded)
+        return false;
+
+    std::vector<float> transposeFinal;
+    const auto transposeFinishStart = std::chrono::steady_clock::now();
+    const bool transposeFinished = transposer.finish(transposeFinal);
+    const auto transposeFinishTime =
+        std::chrono::steady_clock::now() - transposeFinishStart;
+    const auto transposeFinishNanoseconds =
+        static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                transposeFinishTime).count());
+    transposeNanoseconds += transposeFinishNanoseconds;
+    totalNanoseconds += transposeFinishNanoseconds;
+    if (!transposeFinished)
+        return false;
+
+    outputSamples += transposedTail.size() + transposeFinal.size();
+    outputFinite = outputFinite &&
+        std::all_of(
+            transposedTail.begin(),
+            transposedTail.end(),
+            [](float sample) { return std::isfinite(sample); }) &&
+        std::all_of(
+            transposeFinal.begin(),
+            transposeFinal.end(),
+            [](float sample) { return std::isfinite(sample); });
+    return true;
+}
+
+bool benchmarkDspBlockSizes()
+{
+    constexpr size_t inputFrames = 64 * 2048;
+    constexpr size_t repetitions = 5;
+    const size_t blockSizes[]{64, 128, 256, 512};
+    const std::vector<float> input = makeTone(inputFrames, 310.0f);
+    bool passed = true;
+
+    for (const size_t blockFrames : blockSizes)
+    {
+        const size_t blockCount = inputFrames / blockFrames;
+        std::vector<double> callbackLoads;
+        std::vector<double> correctionLoads;
+        std::vector<double> transposeLoads;
+        callbackLoads.reserve(blockCount * repetitions);
+        correctionLoads.reserve(blockCount * repetitions);
+        transposeLoads.reserve(blockCount * repetitions);
+        uint64_t correctionNanoseconds = 0;
+        uint64_t transposeNanoseconds = 0;
+        uint64_t totalNanoseconds = 0;
+        size_t outputSamples = 0;
+        bool outputFinite = true;
+
+        for (size_t repetition = 0; repetition < repetitions; ++repetition)
+        {
+            if (!runDspBlockPass(
+                    input,
+                    blockFrames,
+                    callbackLoads,
+                    correctionLoads,
+                    transposeLoads,
+                    correctionNanoseconds,
+                    transposeNanoseconds,
+                    totalNanoseconds,
+                    outputSamples,
+                    outputFinite))
+            {
+                return false;
+            }
+        }
+
+        std::sort(callbackLoads.begin(), callbackLoads.end());
+        std::sort(correctionLoads.begin(), correctionLoads.end());
+        std::sort(transposeLoads.begin(), transposeLoads.end());
+
+        const double audioNanoseconds =
+            static_cast<double>(inputFrames) /
+            static_cast<double>(testSampleRate) *
+            1000000000.0 * static_cast<double>(repetitions);
+        const double totalLoad =
+            static_cast<double>(totalNanoseconds) * 100.0 /
+            audioNanoseconds;
+        const double correctionLoad =
+            static_cast<double>(correctionNanoseconds) * 100.0 /
+            audioNanoseconds;
+        const double transposeLoad =
+            static_cast<double>(transposeNanoseconds) * 100.0 /
+            audioNanoseconds;
+        const size_t p99Index =
+            (callbackLoads.size() * 99 + 99) / 100 - 1;
+        const size_t correctionP99Index =
+            (correctionLoads.size() * 99 + 99) / 100 - 1;
+        const size_t transposeP99Index =
+            (transposeLoads.size() * 99 + 99) / 100 - 1;
+        const size_t overDeadlineCallbacks = static_cast<size_t>(
+            std::count_if(
+                callbackLoads.begin(),
+                callbackLoads.end(),
+                [](double load) { return load > 100.0; }));
+
+        std::cout << std::fixed << std::setprecision(1)
+                  << blockFrames << "-frame blocks x " << repetitions
+                  << ": avg=" << totalLoad << "% (correction="
+                  << correctionLoad << "%, transpose=" << transposeLoad
+                  << "%), p99/max=" << callbackLoads[p99Index] << "/"
+                  << callbackLoads.back()
+                  << "%, over deadline=" << overDeadlineCallbacks << "/"
+                  << callbackLoads.size()
+                  << ", correction p99/max="
+                  << correctionLoads[correctionP99Index] << "/"
+                  << correctionLoads.back()
+                  << "%, transpose p99/max="
+                  << transposeLoads[transposeP99Index] << "/"
+                  << transposeLoads.back()
+                  << "%, output samples/run="
+                  << outputSamples / repetitions << '\n';
+
+        passed = passed &&
+            outputSamples > 0 &&
+            outputFinite &&
+            std::isfinite(totalLoad) &&
+            std::isfinite(callbackLoads.back()) &&
+            std::isfinite(callbackLoads[p99Index]);
+    }
+
+    return passed;
+}
+
 float estimateFrequency(
     const std::vector<float>& samples,
     size_t firstFrame,
@@ -296,6 +556,7 @@ int main()
     const bool queuePassed = checkQueue();
     const bool readerPassed = checkStreamReader(wavPath);
     const bool enginePassed = readerPassed && checkRealtimeEngine(wavPath);
+    const bool blockBenchmarkPassed = benchmarkDspBlockSizes();
     std::error_code removeError;
     std::filesystem::remove(wavPath, removeError);
 
@@ -304,6 +565,9 @@ int main()
               << "WAV stream reader: "
               << (readerPassed ? "PASS" : "FAIL") << '\n'
               << "Realtime worker and live settings: "
-              << (enginePassed ? "PASS" : "FAIL") << '\n';
-    return queuePassed && readerPassed && enginePassed ? 0 : 1;
+              << (enginePassed ? "PASS" : "FAIL") << '\n'
+              << "DSP block-size benchmark: "
+              << (blockBenchmarkPassed ? "PASS" : "FAIL") << '\n';
+    return queuePassed && readerPassed && enginePassed &&
+        blockBenchmarkPassed ? 0 : 1;
 }
