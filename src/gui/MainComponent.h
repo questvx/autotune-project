@@ -2,6 +2,7 @@
 
 #include <JuceHeader.h>
 
+#include <atomic>
 #include <memory>
 #include <vector>
 
@@ -39,6 +40,7 @@ private:
     void chooseInputFile();
     void chooseOutputFile();
     void updateWaveformPreview(const juce::File& file);
+    void showAudioSettings();
     void startProcessing();
     void setProcessingState(bool isProcessing);
     void finishProcessing(
@@ -110,6 +112,9 @@ private:
     juce::ThreadPool processingPool{1};
     juce::Rectangle<int> waveformDisplayArea;
     std::vector<float> waveformPeaks;
+    std::atomic<float> callbackPeak{0.0f};
+    std::atomic<unsigned long long> callbackBlockCount{0};
+    unsigned long long lastReportedCallbackBlockCount = 0;
     bool processing = false;
     bool audioDeviceAvailable = false;
     bool hasProcessedAudio = false;

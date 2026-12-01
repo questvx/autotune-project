@@ -306,7 +306,7 @@ MainComponent::MainComponent()
     settingsButton.setColour(
         juce::TextButton::buttonColourId,
         juce::Colour(0xff182336));
-    settingsButton.setTooltip("Settings are work in progress");
+    settingsButton.setTooltip("Select or test the audio output device.");
 
     inputButton.onClick = [this] { chooseInputFile(); };
     outputButton.onClick = [this] { chooseOutputFile(); };
@@ -314,12 +314,7 @@ MainComponent::MainComponent()
     playButton.onClick = [this] { playProcessedAudio(); };
     pauseButton.onClick = [this] { pauseProcessedAudio(); };
     stopButton.onClick = [this] { stopProcessedAudio(); };
-    settingsButton.onClick = [this]
-    {
-        statusLabel.setText(
-            "Additional settings are work in progress.",
-            juce::dontSendNotification);
-    };
+    settingsButton.onClick = [this] { showAudioSettings(); };
 
     const std::array<juce::Component*, 35> components{
         &titleLabel,
@@ -395,6 +390,24 @@ void MainComponent::getNextAudioBlock(
     const juce::AudioSourceChannelInfo& bufferToFill)
 {
     transportSource.getNextAudioBlock(bufferToFill);
+
+    float peak = 0.0f;
+    if (bufferToFill.buffer != nullptr)
+    {
+        for (int channel = 0;
+             channel < bufferToFill.buffer->getNumChannels();
+             ++channel)
+        {
+            const float* samples =
+                bufferToFill.buffer->getReadPointer(channel) +
+                bufferToFill.startSample;
+            for (int sample = 0; sample < bufferToFill.numSamples; ++sample)
+                peak = std::max(peak, std::abs(samples[sample]));
+        }
+    }
+
+    callbackPeak.store(peak, std::memory_order_relaxed);
+    callbackBlockCount.fetch_add(1, std::memory_order_relaxed);
 }
 
 void MainComponent::releaseResources()
@@ -404,6 +417,13 @@ void MainComponent::releaseResources()
 
 void MainComponent::timerCallback()
 {
+    juce::AudioIODevice* device =
+        deviceManager.getCurrentAudioDevice();
+    audioDeviceAvailable =
+        device != nullptr &&
+        device->getActiveOutputChannels().countNumberOfSetBits() > 0 &&
+        device->isPlaying();
+
     if (playbackStarted &&
         !transportSource.isPlaying() &&
         transportSource.hasStreamFinished())
@@ -411,6 +431,37 @@ void MainComponent::timerCallback()
         playbackStarted = false;
         statusLabel.setText(
             "Playback finished.",
+            juce::dontSendNotification);
+    }
+    else if (playbackStarted && transportSource.isPlaying())
+    {
+        const unsigned long long callbackCount =
+            callbackBlockCount.load(std::memory_order_relaxed);
+        if (callbackCount != lastReportedCallbackBlockCount)
+        {
+            lastReportedCallbackBlockCount = callbackCount;
+            const float peak =
+                callbackPeak.load(std::memory_order_relaxed);
+            const juce::String deviceName = device != nullptr
+                ? device->getName()
+                : juce::String("no output device");
+            statusLabel.setText(
+                "Playing via " + deviceName +
+                    " | output peak " + juce::String(peak, 3),
+                juce::dontSendNotification);
+        }
+        else
+        {
+            statusLabel.setText(
+                "Playback started, but the audio callback is not running. "
+                "Check Settings for the output device.",
+                juce::dontSendNotification);
+        }
+    }
+    else if (hasProcessedAudio && !audioDeviceAvailable && !processing)
+    {
+        statusLabel.setText(
+            "No active audio output device. Open Settings to select one.",
             juce::dontSendNotification);
     }
 
@@ -613,6 +664,32 @@ void MainComponent::chooseInputFile()
             safeThis->updateProcessButton();
             safeThis->updateWaveformPreview(selected);
         });
+}
+
+void MainComponent::showAudioSettings()
+{
+    if (transportSource.isPlaying())
+        pauseProcessedAudio();
+
+    auto selector = new juce::AudioDeviceSelectorComponent(
+        deviceManager,
+        0,
+        0,
+        1,
+        2,
+        false,
+        false,
+        true,
+        true);
+    selector->setSize(520, 360);
+
+    juce::DialogWindow::LaunchOptions options;
+    options.dialogTitle = "Audio output settings";
+    options.dialogBackgroundColour = juce::Colour(0xff111a2a);
+    options.content.setOwned(selector);
+    options.componentToCentreAround = this;
+    options.resizable = true;
+    options.launchAsync();
 }
 
 void MainComponent::updateWaveformPreview(const juce::File& file)
@@ -1091,8 +1168,23 @@ void MainComponent::clearProcessedAudio()
 
 void MainComponent::playProcessedAudio()
 {
-    if (!hasProcessedAudio || !audioDeviceAvailable || processing)
+    if (!hasProcessedAudio || processing)
         return;
+
+    juce::AudioIODevice* device =
+        deviceManager.getCurrentAudioDevice();
+    audioDeviceAvailable =
+        device != nullptr &&
+        device->getActiveOutputChannels().countNumberOfSetBits() > 0 &&
+        device->isPlaying();
+    if (!audioDeviceAvailable)
+    {
+        statusLabel.setText(
+            "No active audio output device. Open Settings to select one.",
+            juce::dontSendNotification);
+        updatePlaybackControls();
+        return;
+    }
 
     if (transportSource.hasStreamFinished() ||
         transportSource.getCurrentPosition() >=
@@ -1100,6 +1192,9 @@ void MainComponent::playProcessedAudio()
     {
         transportSource.setPosition(0.0);
     }
+    lastReportedCallbackBlockCount =
+        callbackBlockCount.load(std::memory_order_relaxed);
+    callbackPeak.store(0.0f, std::memory_order_relaxed);
     transportSource.start();
     playbackStarted = true;
     statusLabel.setText(
