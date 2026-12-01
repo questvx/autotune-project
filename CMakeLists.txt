@@ -54,6 +54,8 @@ target_sources(
     PRIVATE
         src/gui/Main.cpp
         src/gui/MainComponent.cpp
+        src/playback/BoundedAudioFrameQueue.cpp
+        src/playback/RealtimePlaybackEngine.cpp
         src/dsp/pitchShifter/FullBandPitchShifter.cpp
         ${AUTO_TUNE_CORE_SOURCES}
 )
@@ -158,5 +160,23 @@ if(BUILD_TESTING)
     add_test(
         NAME StatefulTransposeDiagnostics
         COMMAND StatefulTransposeDiagnostics
+    )
+
+    add_executable(
+        RealtimePlaybackDiagnostics
+        tests/RealtimePlaybackDiagnostics.cpp
+        src/playback/BoundedAudioFrameQueue.cpp
+        src/playback/RealtimePlaybackEngine.cpp
+        src/dsp/pitchShifter/FullBandPitchShifter.cpp
+        ${AUTO_TUNE_CORE_SOURCES}
+    )
+    target_include_directories(RealtimePlaybackDiagnostics PRIVATE src)
+    target_link_libraries(
+        RealtimePlaybackDiagnostics
+        PRIVATE juce::juce_dsp
+    )
+    add_test(
+        NAME RealtimePlaybackDiagnostics
+        COMMAND RealtimePlaybackDiagnostics
     )
 endif()
