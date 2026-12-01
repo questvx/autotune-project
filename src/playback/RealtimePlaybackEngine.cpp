@@ -185,6 +185,9 @@ bool RealtimePlaybackEngine::start(
         std::memory_order_relaxed);
     processingNanoseconds.store(0, std::memory_order_relaxed);
     audioNanoseconds.store(0, std::memory_order_relaxed);
+    correctionProcessingNanoseconds.store(0, std::memory_order_relaxed);
+    transposeProcessingNanoseconds.store(0, std::memory_order_relaxed);
+    resamplingProcessingNanoseconds.store(0, std::memory_order_relaxed);
     maximumBlockLoadMillionths.store(0, std::memory_order_relaxed);
 
     try
@@ -373,9 +376,52 @@ double RealtimePlaybackEngine::
         10000.0;
 }
 
+double RealtimePlaybackEngine::getCorrectionProcessingLoadPercent() const noexcept
+{
+    return getStageProcessingLoadPercent(correctionProcessingNanoseconds);
+}
+
+double RealtimePlaybackEngine::getTransposeProcessingLoadPercent() const noexcept
+{
+    return getStageProcessingLoadPercent(transposeProcessingNanoseconds);
+}
+
+double RealtimePlaybackEngine::getResamplingProcessingLoadPercent() const noexcept
+{
+    return getStageProcessingLoadPercent(resamplingProcessingNanoseconds);
+}
+
 bool RealtimePlaybackEngine::isOutputEnabled() const noexcept
 {
     return outputEnabled.load(std::memory_order_acquire);
+}
+
+void RealtimePlaybackEngine::recordStageTiming(
+    std::atomic<uint64_t>& stageNanoseconds,
+    std::chrono::steady_clock::duration processingTime) noexcept
+{
+    const auto processingNs =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            processingTime).count();
+    if (processingNs > 0)
+    {
+        stageNanoseconds.fetch_add(
+            static_cast<uint64_t>(processingNs),
+            std::memory_order_relaxed);
+    }
+}
+
+double RealtimePlaybackEngine::getStageProcessingLoadPercent(
+    const std::atomic<uint64_t>& stageNanoseconds) const noexcept
+{
+    const uint64_t audioTime =
+        audioNanoseconds.load(std::memory_order_relaxed);
+    return audioTime > 0
+        ? static_cast<double>(
+              stageNanoseconds.load(std::memory_order_relaxed)) *
+              100.0 /
+              static_cast<double>(audioTime)
+        : 0.0;
 }
 
 void RealtimePlaybackEngine::recordBlockTiming(
@@ -666,7 +712,14 @@ void RealtimePlaybackEngine::run(
             ioBuffer.begin() +
                 static_cast<std::ptrdiff_t>(sampleCount));
         AutoPitchCorrectionResult correctedBlock;
-        if (!corrector.processBlock(inputBlock, correctedBlock))
+        const auto correctionStart =
+            std::chrono::steady_clock::now();
+        const bool correctionSucceeded =
+            corrector.processBlock(inputBlock, correctedBlock);
+        recordStageTiming(
+            correctionProcessingNanoseconds,
+            std::chrono::steady_clock::now() - correctionStart);
+        if (!correctionSucceeded)
         {
             setErrorMessage("Realtime pitch correction failed.");
             workerFinished.store(true, std::memory_order_release);
@@ -676,10 +729,23 @@ void RealtimePlaybackEngine::run(
 
         std::vector<float> transposedBlock;
         std::vector<float> resampledBlock;
-        if (!transposer.processBlock(
-                correctedBlock.samples,
-                transposedBlock) ||
-            !resampleSamples(transposedBlock, resampledBlock))
+        const auto transposeStart =
+            std::chrono::steady_clock::now();
+        const bool transposeSucceeded = transposer.processBlock(
+            correctedBlock.samples,
+            transposedBlock);
+        recordStageTiming(
+            transposeProcessingNanoseconds,
+            std::chrono::steady_clock::now() - transposeStart);
+        const auto resamplingStart =
+            std::chrono::steady_clock::now();
+        const bool resamplingSucceeded =
+            transposeSucceeded &&
+            resampleSamples(transposedBlock, resampledBlock);
+        recordStageTiming(
+            resamplingProcessingNanoseconds,
+            std::chrono::steady_clock::now() - resamplingStart);
+        if (!resamplingSucceeded)
         {
             if (!stopRequested.load(std::memory_order_acquire))
             {

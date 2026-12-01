@@ -58,6 +58,9 @@ public:
     size_t getMinimumQueuedFrames() const noexcept;
     double getAverageProcessingLoadPercent() const noexcept;
     double getMaximumBlockProcessingLoadPercent() const noexcept;
+    double getCorrectionProcessingLoadPercent() const noexcept;
+    double getTransposeProcessingLoadPercent() const noexcept;
+    double getResamplingProcessingLoadPercent() const noexcept;
     bool isOutputEnabled() const noexcept;
 
 private:
@@ -71,6 +74,11 @@ private:
         std::chrono::steady_clock::duration processingTime,
         size_t sourceFrames,
         double sourceSampleRate) noexcept;
+    void recordStageTiming(
+        std::atomic<uint64_t>& stageNanoseconds,
+        std::chrono::steady_clock::duration processingTime) noexcept;
+    double getStageProcessingLoadPercent(
+        const std::atomic<uint64_t>& stageNanoseconds) const noexcept;
 
     BoundedAudioFrameQueue outputQueue;
     std::thread worker;
@@ -89,6 +97,9 @@ private:
     std::atomic<size_t> minimumQueuedFrames{0};
     std::atomic<uint64_t> processingNanoseconds{0};
     std::atomic<uint64_t> audioNanoseconds{0};
+    std::atomic<uint64_t> correctionProcessingNanoseconds{0};
+    std::atomic<uint64_t> transposeProcessingNanoseconds{0};
+    std::atomic<uint64_t> resamplingProcessingNanoseconds{0};
     std::atomic<uint64_t> maximumBlockLoadMillionths{0};
     std::atomic<double> outputSampleRate{0.0};
 };

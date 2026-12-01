@@ -1,3 +1,10 @@
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#endif
+
 #include "MainComponent.h"
 
 #include "dsp/pitchCorrection/AutoPitchCorrector.h"
@@ -10,12 +17,86 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <filesystem>
+#include <iomanip>
 #include <iterator>
+#include <iostream>
+#include <sstream>
 #include <vector>
 
 namespace
 {
+void printPlaybackMetrics(const RealtimePlaybackEngine& engine)
+{
+    const double averageLoad =
+        engine.getAverageProcessingLoadPercent();
+    const double correctionLoad =
+        engine.getCorrectionProcessingLoadPercent();
+    const double transposeLoad =
+        engine.getTransposeProcessingLoadPercent();
+    const double resamplingLoad =
+        engine.getResamplingProcessingLoadPercent();
+    const double otherLoad = std::max(
+        0.0,
+        averageLoad - correctionLoad - transposeLoad - resamplingLoad);
+
+    std::ostringstream output;
+    output << "Realtime playback finished\n"
+           << "DSP avg/max: "
+           << std::fixed << std::setprecision(1)
+           << averageLoad
+           << "/"
+           << engine.getMaximumBlockProcessingLoadPercent()
+           << "%\n"
+           << "Stage avg load: correction " << correctionLoad
+           << "%, transpose " << transposeLoad
+           << "%, resampling " << resamplingLoad
+           << "%, other block work " << otherLoad << "%\n"
+           << "Gaps: " << engine.getUnderrunFrames() << " frames ("
+           << engine.getUnderrunCount() << " callbacks)\n"
+           << "Minimum queue: " << engine.getMinimumQueuedFrames()
+           << " frames\n";
+    const std::string metrics = output.str();
+
+#if defined(_WIN32)
+    if (GetConsoleWindow() == nullptr &&
+        !AttachConsole(ATTACH_PARENT_PROCESS) &&
+        GetLastError() != ERROR_ACCESS_DENIED &&
+        !AllocConsole())
+    {
+        OutputDebugStringA(metrics.c_str());
+        return;
+    }
+
+#if defined(_MSC_VER)
+    FILE* consoleOutput = nullptr;
+    if (freopen_s(&consoleOutput, "CONOUT$", "w", stdout) != 0 ||
+        consoleOutput == nullptr)
+    {
+        OutputDebugStringA(metrics.c_str());
+        return;
+    }
+    FILE* consoleError = nullptr;
+    if (freopen_s(&consoleError, "CONOUT$", "w", stderr) != 0 ||
+        consoleError == nullptr)
+    {
+        OutputDebugStringA(metrics.c_str());
+        return;
+    }
+#else
+    if (std::freopen("CONOUT$", "w", stdout) == nullptr ||
+        std::freopen("CONOUT$", "w", stderr) == nullptr)
+    {
+        OutputDebugStringA(metrics.c_str());
+        return;
+    }
+#endif
+#endif
+
+    std::cout << metrics << std::flush;
+}
+
 std::vector<float> calculateWaveformPeaks(
     WavStreamReader& reader,
     bool& succeeded)
@@ -480,6 +561,7 @@ void MainComponent::timerCallback()
     }
     else if (playbackStarted && playbackEngine.isDrained())
     {
+        printPlaybackMetrics(playbackEngine);
         playbackEngine.stop();
         playbackStarted = false;
         playbackPaused = false;
