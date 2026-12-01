@@ -81,6 +81,47 @@ target_link_libraries(
         juce::juce_recommended_warning_flags
 )
 
+juce_add_plugin(
+    AutoTuneVST3
+    COMPANY_NAME "AutoTune Project"
+    BUNDLE_ID "com.questvx.autotune"
+    PLUGIN_MANUFACTURER_CODE QTVX
+    PLUGIN_CODE ATUN
+    FORMATS VST3
+    PRODUCT_NAME "AutoTune"
+    VERSION "0.1.0"
+    IS_SYNTH FALSE
+    NEEDS_MIDI_INPUT FALSE
+    NEEDS_MIDI_OUTPUT FALSE
+    IS_MIDI_EFFECT FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+    COPY_PLUGIN_AFTER_BUILD FALSE
+    VST3_CATEGORIES Fx
+)
+
+target_sources(
+    AutoTuneVST3
+    PRIVATE
+        src/plugin/AutoTunePluginEditor.cpp
+        src/plugin/AutoTunePluginEditor.h
+        src/plugin/AutoTunePluginProcessor.cpp
+        src/plugin/AutoTunePluginProcessor.h
+)
+
+target_link_libraries(
+    AutoTuneVST3
+    PRIVATE
+        juce::juce_audio_utils
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_warning_flags
+)
+
+target_compile_definitions(
+    AutoTuneVST3
+    PUBLIC
+        JUCE_VST3_CAN_REPLACE_VST2=0
+)
+
 include(CTest)
 
 if(BUILD_TESTING)
