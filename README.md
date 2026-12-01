@@ -45,7 +45,7 @@ Input Type and Low Latency are work in progress. They are disabled and do not af
 
 The original `AutoTuneEngineering` command-line target remains available. Its input path and settings are configured in `src/main.cpp`.
 
-The experimental VST3 target provides an editor and host-automatable controls for root note, scale, Retune Speed, Flex Tune, Natural Vibrato, Humanize, and Transpose. The current prototype still passes audio through unchanged; pitch correction and realtime processing are not integrated yet.
+The experimental VST3 target provides an editor and host-automatable controls for root note, scale, Retune Speed, Flex Tune, Natural Vibrato, Humanize, and Transpose. Pitch correction and transposition run on a worker thread; the audio callback uses bounded preallocated queues and reports a fixed latency of 5120 samples to the host (about 116 ms at 44.1 kHz or 107 ms at 48 kHz). If the worker cannot keep up, missing output is silenced rather than blocking the audio callback.
 
 ## Tests
 

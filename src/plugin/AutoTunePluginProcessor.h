@@ -1,5 +1,7 @@
 #pragma once
 
+#include "RealtimePluginDsp.h"
+
 #include <juce_audio_processors/juce_audio_processors.h>
 
 namespace AutoTuneParameterIDs
@@ -47,6 +49,17 @@ public:
     void setStateInformation(const void* data, int sizeInBytes) override;
 
 private:
+    RealtimePluginDsp dsp;
+    std::atomic<float>* rootNoteParameter = nullptr;
+    std::atomic<float>* scaleTypeParameter = nullptr;
+    std::atomic<float>* retuneSpeedParameter = nullptr;
+    std::atomic<float>* flexTuneParameter = nullptr;
+    std::atomic<float>* naturalVibratoParameter = nullptr;
+    std::atomic<float>* humanizeParameter = nullptr;
+    std::atomic<float>* transposeParameter = nullptr;
+
+    RealtimePluginDspSettings readDspSettings() const noexcept;
+
     static juce::AudioProcessorValueTreeState::ParameterLayout
         createParameterLayout();
 };

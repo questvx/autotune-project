@@ -61,7 +61,7 @@ AutoTunePluginEditor::AutoTunePluginEditor(
         mutedTextColour);
     configureLabel(
         statusLabel,
-        "PROTOTYPE: audio passes through unchanged; DSP is not connected.",
+        "DSP active on worker thread; latency is reported to the host.",
         juce::Justification::centred);
     statusLabel.setColour(
         juce::Label::textColourId,

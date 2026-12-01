@@ -18,6 +18,28 @@ AutoTunePluginProcessor::AutoTunePluginProcessor()
           "AutoTuneParameters",
           createParameterLayout())
 {
+    rootNoteParameter =
+        parameters.getRawParameterValue(AutoTuneParameterIDs::rootNote);
+    scaleTypeParameter =
+        parameters.getRawParameterValue(AutoTuneParameterIDs::scaleType);
+    retuneSpeedParameter =
+        parameters.getRawParameterValue(AutoTuneParameterIDs::retuneSpeed);
+    flexTuneParameter =
+        parameters.getRawParameterValue(AutoTuneParameterIDs::flexTune);
+    naturalVibratoParameter =
+        parameters.getRawParameterValue(AutoTuneParameterIDs::naturalVibrato);
+    humanizeParameter =
+        parameters.getRawParameterValue(AutoTuneParameterIDs::humanize);
+    transposeParameter =
+        parameters.getRawParameterValue(AutoTuneParameterIDs::transpose);
+    jassert(
+        rootNoteParameter != nullptr &&
+        scaleTypeParameter != nullptr &&
+        retuneSpeedParameter != nullptr &&
+        flexTuneParameter != nullptr &&
+        naturalVibratoParameter != nullptr &&
+        humanizeParameter != nullptr &&
+        transposeParameter != nullptr);
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout
@@ -83,11 +105,20 @@ void AutoTunePluginProcessor::prepareToPlay(
     double sampleRate,
     int samplesPerBlock)
 {
-    juce::ignoreUnused(sampleRate, samplesPerBlock);
+    const auto settings = readDspSettings();
+    const bool prepared = dsp.prepare(
+        sampleRate,
+        static_cast<unsigned int>(getTotalNumInputChannels()),
+        samplesPerBlock,
+        settings);
+    setLatencySamples(prepared ? dsp.getLatencySamples() : 0);
+    if (!prepared)
+        juce::Logger::writeToLog("AutoTune VST could not prepare its DSP.");
 }
 
 void AutoTunePluginProcessor::releaseResources()
 {
+    dsp.release();
 }
 
 bool AutoTunePluginProcessor::isBusesLayoutSupported(
@@ -108,13 +139,27 @@ void AutoTunePluginProcessor::processBlock(
     juce::ScopedNoDenormals noDenormals;
     midiMessages.clear();
 
-    const int inputChannels = getTotalNumInputChannels();
-    for (int channel = inputChannels;
-         channel < buffer.getNumChannels();
-         ++channel)
-    {
-        buffer.clear(channel, 0, buffer.getNumSamples());
-    }
+    dsp.setParameters(readDspSettings());
+    dsp.processBlock(
+        buffer.getArrayOfWritePointers(),
+        static_cast<unsigned int>(buffer.getNumChannels()),
+        static_cast<size_t>(buffer.getNumSamples()));
+}
+
+RealtimePluginDspSettings AutoTunePluginProcessor::readDspSettings() const noexcept
+{
+    const int scaleIndex = static_cast<int>(
+        scaleTypeParameter->load(std::memory_order_relaxed));
+    return {
+        static_cast<int>(
+            rootNoteParameter->load(std::memory_order_relaxed)),
+        scaleIndex == 0 ? ScaleType::Major : ScaleType::Minor,
+        retuneSpeedParameter->load(std::memory_order_relaxed),
+        flexTuneParameter->load(std::memory_order_relaxed),
+        naturalVibratoParameter->load(std::memory_order_relaxed),
+        humanizeParameter->load(std::memory_order_relaxed),
+        static_cast<int>(
+            transposeParameter->load(std::memory_order_relaxed))};
 }
 
 bool AutoTunePluginProcessor::hasEditor() const

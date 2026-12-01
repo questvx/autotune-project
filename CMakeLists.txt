@@ -104,14 +104,20 @@ target_sources(
     PRIVATE
         src/plugin/AutoTunePluginEditor.cpp
         src/plugin/AutoTunePluginEditor.h
+        src/plugin/RealtimePluginDsp.cpp
+        src/plugin/RealtimePluginDsp.h
         src/plugin/AutoTunePluginProcessor.cpp
         src/plugin/AutoTunePluginProcessor.h
+        src/playback/BoundedAudioFrameQueue.cpp
+        src/dsp/pitchShifter/FullBandPitchShifter.cpp
+        ${AUTO_TUNE_CORE_SOURCES}
 )
 
 target_link_libraries(
     AutoTuneVST3
     PRIVATE
         juce::juce_audio_utils
+        juce::juce_dsp
         juce::juce_recommended_config_flags
         juce::juce_recommended_warning_flags
 )
@@ -209,6 +215,7 @@ if(BUILD_TESTING)
         src/playback/BoundedAudioFrameQueue.cpp
         src/playback/RealtimePlaybackEngine.cpp
         src/dsp/pitchShifter/FullBandPitchShifter.cpp
+        src/plugin/RealtimePluginDsp.cpp
         ${AUTO_TUNE_CORE_SOURCES}
     )
     target_include_directories(RealtimePlaybackDiagnostics PRIVATE src)
@@ -219,5 +226,23 @@ if(BUILD_TESTING)
     add_test(
         NAME RealtimePlaybackDiagnostics
         COMMAND RealtimePlaybackDiagnostics
+    )
+
+    add_executable(
+        RealtimePluginDspDiagnostics
+        tests/RealtimePluginDspDiagnostics.cpp
+        src/plugin/RealtimePluginDsp.cpp
+        src/playback/BoundedAudioFrameQueue.cpp
+        src/dsp/pitchShifter/FullBandPitchShifter.cpp
+        ${AUTO_TUNE_CORE_SOURCES}
+    )
+    target_include_directories(RealtimePluginDspDiagnostics PRIVATE src)
+    target_link_libraries(
+        RealtimePluginDspDiagnostics
+        PRIVATE juce::juce_dsp
+    )
+    add_test(
+        NAME RealtimePluginDspDiagnostics
+        COMMAND RealtimePluginDspDiagnostics
     )
 endif()
