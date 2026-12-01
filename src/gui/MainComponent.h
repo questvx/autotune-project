@@ -2,6 +2,8 @@
 
 #include <JuceHeader.h>
 
+#include "playback/RealtimePlaybackEngine.h"
+
 #include <atomic>
 #include <memory>
 #include <vector>
@@ -43,22 +45,14 @@ private:
     void showAudioSettings();
     void startProcessing();
     void setProcessingState(bool isProcessing);
-    void finishProcessing(
-        bool succeeded,
-        const juce::String& message,
-        std::vector<float> processedSamples,
-        unsigned int sampleRate,
-        unsigned int channelCount);
-    bool setProcessedAudio(
-        std::vector<float> interleavedSamples,
-        unsigned int sampleRate,
-        unsigned int channelCount);
-    void clearProcessedAudio();
+    void finishProcessing(bool succeeded, const juce::String& message);
+    void clearPlayback();
     void playProcessedAudio();
     void pauseProcessedAudio();
     void stopProcessedAudio();
     void updatePlaybackControls();
     void updateProcessButton();
+    void updatePlaybackSettings();
     void updateRetuneSpeedValue();
     void updateFlexTuneValue();
     void updateNaturalVibratoValue();
@@ -102,9 +96,7 @@ private:
     juce::Slider naturalVibratoSlider;
     juce::Slider humanizeSlider;
     juce::Slider transposeSlider;
-    juce::AudioTransportSource transportSource;
-    juce::AudioBuffer<float> playbackBuffer;
-    std::unique_ptr<juce::MemoryAudioSource> memoryAudioSource;
+    RealtimePlaybackEngine playbackEngine;
 
     std::unique_ptr<juce::FileChooser> activeFileChooser;
     juce::File inputFile;
@@ -117,8 +109,8 @@ private:
     unsigned long long lastReportedCallbackBlockCount = 0;
     bool processing = false;
     bool audioDeviceAvailable = false;
-    bool hasProcessedAudio = false;
     bool playbackStarted = false;
+    bool playbackPaused = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainComponent)
 };

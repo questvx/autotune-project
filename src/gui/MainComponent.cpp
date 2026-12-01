@@ -12,43 +12,63 @@
 #include <cstddef>
 #include <filesystem>
 #include <iterator>
-#include <limits>
 #include <vector>
 
 namespace
 {
 std::vector<float> calculateWaveformPeaks(
-    const std::vector<float>& samples,
-    unsigned int channelCount)
+    WavStreamReader& reader,
+    bool& succeeded)
 {
     constexpr size_t barCount = 72;
     std::vector<float> peaks(barCount, 0.0f);
-    if (samples.empty() ||
-        (channelCount != 1 && channelCount != 2) ||
-        samples.size() % channelCount != 0)
+    succeeded = false;
+    const unsigned int channelCount = reader.getChannels();
+    const size_t totalFrames = reader.getTotalFrames();
+    if (!reader.isOpen() ||
+        (channelCount != 1 && channelCount != 2))
     {
         return peaks;
     }
 
-    const size_t frameCount = samples.size() / channelCount;
-
-    for (size_t bar = 0; bar < barCount; ++bar)
+    constexpr size_t blockCapacity = 2048;
+    std::vector<float> block(blockCapacity * channelCount, 0.0f);
+    size_t processedFrames = 0;
+    while (processedFrames < totalFrames)
     {
-        const size_t start = bar * frameCount / barCount;
-        const size_t end = (bar + 1) * frameCount / barCount;
-        for (size_t frame = start; frame < end; ++frame)
+        const size_t requestedFrames = std::min(
+            blockCapacity,
+            totalFrames - processedFrames);
+        size_t framesRead = 0;
+        if (!reader.readFrames(
+                block.data(),
+                requestedFrames,
+                framesRead) ||
+            framesRead != requestedFrames)
         {
-            for (unsigned int channel = 0;
-                 channel < channelCount;
-                 ++channel)
+            return peaks;
+        }
+
+        for (size_t frame = 0; frame < framesRead; ++frame)
+        {
+            const size_t absoluteFrame = processedFrames + frame;
+            const size_t bar = std::min(
+                barCount - 1,
+                static_cast<size_t>(
+                    static_cast<long double>(absoluteFrame) *
+                    static_cast<long double>(barCount) /
+                    static_cast<long double>(totalFrames)));
+            for (unsigned int channel = 0; channel < channelCount; ++channel)
             {
                 peaks[bar] = std::max(
                     peaks[bar],
-                    std::abs(samples[frame * channelCount + channel]));
+                    std::abs(block[frame * channelCount + channel]));
             }
         }
+        processedFrames += framesRead;
     }
 
+    succeeded = true;
     return peaks;
 }
 
@@ -170,7 +190,7 @@ MainComponent::MainComponent()
     inputLabel.setText("No input selected", juce::dontSendNotification);
     outputLabel.setText("No output selected", juce::dontSendNotification);
     formatLabel.setText(
-        "MONO / STEREO WAV  |  PRE-RENDER PLAYBACK",
+        "MONO / STEREO WAV  |  STREAMED PLAYBACK",
         juce::dontSendNotification);
     statusLabel.setText("Choose a file to begin.", juce::dontSendNotification);
 
@@ -214,10 +234,12 @@ MainComponent::MainComponent()
     for (int i = 0; i < static_cast<int>(noteNames.size()); ++i)
         rootNoteBox.addItem(noteNames[static_cast<size_t>(i)], i + 1);
     rootNoteBox.setSelectedId(1);
+    rootNoteBox.onChange = [this] { updatePlaybackSettings(); };
 
     scaleTypeBox.addItem("Major", 1);
     scaleTypeBox.addItem("Minor", 2);
     scaleTypeBox.setSelectedId(1);
+    scaleTypeBox.onChange = [this] { updatePlaybackSettings(); };
 
     inputTypeBox.addItem("Low Male", 1);
     inputTypeBox.addItem("High Male", 2);
@@ -237,6 +259,8 @@ MainComponent::MainComponent()
     transposeSlider.setTextValueSuffix(" st");
     transposeSlider.setTooltip(
         "Shift the corrected pitch by whole semitones.");
+    transposeSlider.onValueChange =
+        [this] { updatePlaybackSettings(); };
     lowLatencyToggle.setEnabled(false);
 
     auto configureRotary = [this](juce::Slider& slider, juce::Colour accent)
@@ -284,6 +308,7 @@ MainComponent::MainComponent()
     updateFlexTuneValue();
     updateNaturalVibratoValue();
     updateHumanizeValue();
+    updatePlaybackSettings();
     for (juce::Label* valueLabel :
          {&retuneSpeedValueLabel, &flexTuneValueLabel,
           &naturalVibratoValueLabel, &humanizeValueLabel})
@@ -373,23 +398,40 @@ MainComponent::MainComponent()
 MainComponent::~MainComponent()
 {
     stopTimer();
+    playbackEngine.setOutputEnabled(false);
     shutdownAudio();
-    transportSource.stop();
-    transportSource.setSource(nullptr);
-    memoryAudioSource.reset();
+    playbackEngine.stop();
 }
 
 void MainComponent::prepareToPlay(
     int samplesPerBlockExpected,
     double sampleRate)
 {
-    transportSource.prepareToPlay(samplesPerBlockExpected, sampleRate);
+    juce::ignoreUnused(samplesPerBlockExpected);
+    playbackEngine.setOutputSampleRate(sampleRate);
 }
 
 void MainComponent::getNextAudioBlock(
     const juce::AudioSourceChannelInfo& bufferToFill)
 {
-    transportSource.getNextAudioBlock(bufferToFill);
+    if (bufferToFill.buffer == nullptr)
+        return;
+
+    bufferToFill.clearActiveBufferRegion();
+    std::array<float*, 2> outputChannels{};
+    const int channelCount = std::min(
+        bufferToFill.buffer->getNumChannels(),
+        static_cast<int>(outputChannels.size()));
+    for (int channel = 0; channel < channelCount; ++channel)
+    {
+        outputChannels[static_cast<size_t>(channel)] =
+            bufferToFill.buffer->getWritePointer(channel) +
+            bufferToFill.startSample;
+    }
+    playbackEngine.read(
+        outputChannels.data(),
+        static_cast<size_t>(channelCount),
+        static_cast<size_t>(bufferToFill.numSamples));
 
     float peak = 0.0f;
     if (bufferToFill.buffer != nullptr)
@@ -412,7 +454,7 @@ void MainComponent::getNextAudioBlock(
 
 void MainComponent::releaseResources()
 {
-    transportSource.releaseResources();
+    playbackEngine.setOutputEnabled(false);
 }
 
 void MainComponent::timerCallback()
@@ -424,17 +466,49 @@ void MainComponent::timerCallback()
         device->getActiveOutputChannels().countNumberOfSetBits() > 0 &&
         device->isPlaying();
 
-    if (playbackStarted &&
-        !transportSource.isPlaying() &&
-        transportSource.hasStreamFinished())
+    if (playbackStarted && playbackEngine.hasError())
     {
+        playbackEngine.setOutputEnabled(false);
+        const juce::String error =
+            playbackEngine.getErrorMessage();
+        playbackEngine.stop();
         playbackStarted = false;
+        playbackPaused = false;
         statusLabel.setText(
-            "Playback finished.",
+            error,
             juce::dontSendNotification);
     }
-    else if (playbackStarted && transportSource.isPlaying())
+    else if (playbackStarted && playbackEngine.isDrained())
     {
+        playbackEngine.stop();
+        playbackStarted = false;
+        playbackPaused = false;
+        statusLabel.setText(
+            "Realtime playback finished.",
+            juce::dontSendNotification);
+    }
+    else if (playbackStarted && playbackPaused)
+    {
+        playbackEngine.setOutputEnabled(false);
+    }
+    else if (playbackStarted && !audioDeviceAvailable)
+    {
+        playbackEngine.stop();
+        playbackStarted = false;
+        playbackPaused = false;
+        statusLabel.setText(
+            "Audio output unavailable. Select a device, then press Play.",
+            juce::dontSendNotification);
+    }
+    else if (playbackStarted && !playbackEngine.isReadyToPlay())
+    {
+        statusLabel.setText(
+            "Preparing realtime playback...",
+            juce::dontSendNotification);
+    }
+    else if (playbackStarted)
+    {
+        playbackEngine.setOutputEnabled(true);
         const unsigned long long callbackCount =
             callbackBlockCount.load(std::memory_order_relaxed);
         if (callbackCount != lastReportedCallbackBlockCount)
@@ -446,8 +520,11 @@ void MainComponent::timerCallback()
                 ? device->getName()
                 : juce::String("no output device");
             statusLabel.setText(
-                "Playing via " + deviceName +
-                    " | output peak " + juce::String(peak, 3),
+                "Playing via " + deviceName + " | peak " +
+                    juce::String(peak, 3) + " | underruns " +
+                    juce::String(
+                        static_cast<int>(
+                            playbackEngine.getUnderrunCount())),
                 juce::dontSendNotification);
         }
         else
@@ -458,7 +535,9 @@ void MainComponent::timerCallback()
                 juce::dontSendNotification);
         }
     }
-    else if (hasProcessedAudio && !audioDeviceAvailable && !processing)
+    else if (inputFile.existsAsFile() &&
+             !audioDeviceAvailable &&
+             !processing)
     {
         statusLabel.setText(
             "No active audio output device. Open Settings to select one.",
@@ -647,7 +726,7 @@ void MainComponent::chooseInputFile()
             if (!selected.existsAsFile())
                 return;
 
-            safeThis->clearProcessedAudio();
+            safeThis->clearPlayback();
             safeThis->inputFile = selected;
             safeThis->outputFile = juce::File();
             safeThis->inputLabel.setText(
@@ -657,7 +736,7 @@ void MainComponent::chooseInputFile()
                 "No output selected",
                 juce::dontSendNotification);
             safeThis->statusLabel.setText(
-                "Choose where to save the corrected WAV.",
+                "Ready for realtime playback or export.",
                 juce::dontSendNotification);
             safeThis->waveformPeaks.clear();
             safeThis->repaint();
@@ -668,8 +747,13 @@ void MainComponent::chooseInputFile()
 
 void MainComponent::showAudioSettings()
 {
-    if (transportSource.isPlaying())
-        pauseProcessedAudio();
+    if (playbackStarted)
+    {
+        stopProcessedAudio();
+        statusLabel.setText(
+            "Playback stopped. Press Play again after changing the output.",
+            juce::dontSendNotification);
+    }
 
     auto selector = new juce::AudioDeviceSelectorComponent(
         deviceManager,
@@ -699,14 +783,12 @@ void MainComponent::updateWaveformPreview(const juce::File& file)
 
     processingPool.addJob([safeThis, path]
     {
-        WavReader reader;
-        const bool loaded = reader.load(path);
+        WavStreamReader reader;
+        bool loaded = reader.open(path);
         std::vector<float> peaks;
         if (loaded)
         {
-            peaks = calculateWaveformPeaks(
-                reader.getSamples(),
-                reader.getChannels());
+            peaks = calculateWaveformPeaks(reader, loaded);
         }
 
         juce::MessageManager::callAsync(
@@ -835,9 +917,7 @@ void MainComponent::startProcessing()
     statusLabel.setText(
         "Processing audio...",
         juce::dontSendNotification);
-    transportSource.stop();
-    transportSource.setPosition(0.0);
-    playbackStarted = false;
+    clearPlayback();
 
     processingPool.addJob(
         [safeThis,
@@ -855,8 +935,6 @@ void MainComponent::startProcessing()
             bool succeeded = false;
             juce::String message;
             std::vector<float> processedSamples;
-            unsigned int processedSampleRate = 0;
-            unsigned int processedChannelCount = 0;
             WavReader reader;
 
             if (!reader.load(inputPath))
@@ -1023,10 +1101,8 @@ void MainComponent::startProcessing()
                     else
                     {
                         succeeded = true;
-                        processedSampleRate = reader.getSampleRate();
-                        processedChannelCount = channelCount;
                         message = "Finished: " + outputName +
-                            " (ready to play).";
+                            " (export complete).";
                     }
                 }
             }
@@ -1034,19 +1110,13 @@ void MainComponent::startProcessing()
             juce::MessageManager::callAsync(
                 [safeThis,
                  succeeded,
-                 message,
-                 processedSamples = std::move(processedSamples),
-                 processedSampleRate,
-                 processedChannelCount]() mutable
+                 message]() mutable
                 {
                     if (safeThis != nullptr)
                     {
                         safeThis->finishProcessing(
                             succeeded,
-                            message,
-                            std::move(processedSamples),
-                            processedSampleRate,
-                            processedChannelCount);
+                            message);
                     }
                 });
         });
@@ -1063,32 +1133,11 @@ void MainComponent::setProcessingState(bool isProcessing)
 
 void MainComponent::finishProcessing(
     bool succeeded,
-    const juce::String& message,
-    std::vector<float> processedSamples,
-    unsigned int sampleRate,
-    unsigned int channelCount)
+    const juce::String& message)
 {
     setProcessingState(false);
-    juce::String resultMessage = message;
-    if (succeeded)
-    {
-        if (!setProcessedAudio(
-                std::move(processedSamples),
-                sampleRate,
-                channelCount))
-        {
-            resultMessage =
-                message + " Playback audio could not be prepared.";
-        }
-        else if (!audioDeviceAvailable)
-        {
-            resultMessage =
-                message + " No audio output device is available.";
-        }
-    }
-
     statusLabel.setText(
-        resultMessage,
+        message,
         juce::dontSendNotification);
     statusLabel.setColour(
         juce::Label::textColourId,
@@ -1099,76 +1148,17 @@ void MainComponent::finishProcessing(
     updateProcessButton();
 }
 
-bool MainComponent::setProcessedAudio(
-    std::vector<float> interleavedSamples,
-    unsigned int sampleRate,
-    unsigned int channelCount)
+void MainComponent::clearPlayback()
 {
-    clearProcessedAudio();
-    if (interleavedSamples.empty() ||
-        sampleRate == 0 ||
-        (channelCount != 1 && channelCount != 2) ||
-        interleavedSamples.size() % channelCount != 0)
-    {
-        return false;
-    }
-
-    const size_t frameCount =
-        interleavedSamples.size() / channelCount;
-    if (frameCount > static_cast<size_t>(
-            std::numeric_limits<int>::max()))
-    {
-        return false;
-    }
-
-    playbackBuffer.setSize(
-        static_cast<int>(channelCount),
-        static_cast<int>(frameCount),
-        false,
-        true,
-        true);
-    for (size_t frame = 0; frame < frameCount; ++frame)
-    {
-        for (unsigned int channel = 0; channel < channelCount; ++channel)
-        {
-            playbackBuffer.setSample(
-                static_cast<int>(channel),
-                static_cast<int>(frame),
-                interleavedSamples[frame * channelCount + channel]);
-        }
-    }
-
-    memoryAudioSource = std::make_unique<juce::MemoryAudioSource>(
-        playbackBuffer,
-        false,
-        false);
-    transportSource.setSource(
-        memoryAudioSource.get(),
-        0,
-        nullptr,
-        static_cast<double>(sampleRate),
-        2);
-    hasProcessedAudio = true;
-    audioDeviceAvailable =
-        deviceManager.getCurrentAudioDevice() != nullptr;
-    updatePlaybackControls();
-    return true;
-}
-
-void MainComponent::clearProcessedAudio()
-{
-    transportSource.stop();
-    transportSource.setSource(nullptr);
-    memoryAudioSource.reset();
-    playbackBuffer.setSize(0, 0);
-    hasProcessedAudio = false;
+    playbackEngine.stop();
     playbackStarted = false;
+    playbackPaused = false;
     updatePlaybackControls();
 }
 
 void MainComponent::playProcessedAudio()
 {
-    if (!hasProcessedAudio || processing)
+    if (!inputFile.existsAsFile() || processing)
         return;
 
     juce::AudioIODevice* device =
@@ -1186,19 +1176,47 @@ void MainComponent::playProcessedAudio()
         return;
     }
 
-    if (transportSource.hasStreamFinished() ||
-        transportSource.getCurrentPosition() >=
-            transportSource.getLengthInSeconds())
+    if (playbackStarted)
     {
-        transportSource.setPosition(0.0);
+        playbackPaused = false;
+        playbackEngine.setOutputEnabled(true);
     }
+    else
+    {
+        const std::filesystem::path inputPath(
+            inputFile.getFullPathName().toStdString());
+        updatePlaybackSettings();
+        if (!playbackEngine.start(
+                inputPath,
+                RealtimePlaybackSettings{
+                    60 + rootNoteBox.getSelectedId() - 1,
+                    scaleTypeBox.getSelectedId() == 2
+                        ? ScaleType::Minor
+                        : ScaleType::Major,
+                    static_cast<float>(
+                        retuneSpeedSlider.getValue() / 100.0),
+                    static_cast<float>(flexTuneSlider.getValue() / 100.0),
+                    static_cast<float>(
+                        naturalVibratoSlider.getValue() / 100.0),
+                    static_cast<float>(humanizeSlider.getValue() / 100.0),
+                    static_cast<int>(transposeSlider.getValue())}))
+        {
+            statusLabel.setText(
+                playbackEngine.getErrorMessage(),
+                juce::dontSendNotification);
+            return;
+        }
+        playbackStarted = true;
+        playbackPaused = false;
+    }
+
     lastReportedCallbackBlockCount =
         callbackBlockCount.load(std::memory_order_relaxed);
     callbackPeak.store(0.0f, std::memory_order_relaxed);
-    transportSource.start();
-    playbackStarted = true;
     statusLabel.setText(
-        "Playing processed audio.",
+        playbackEngine.isReadyToPlay()
+            ? "Playing realtime-processed input."
+            : "Preparing realtime playback...",
         juce::dontSendNotification);
     updatePlaybackControls();
     updateProcessButton();
@@ -1206,11 +1224,11 @@ void MainComponent::playProcessedAudio()
 
 void MainComponent::pauseProcessedAudio()
 {
-    if (!transportSource.isPlaying())
+    if (!playbackStarted || playbackPaused)
         return;
 
-    transportSource.stop();
-    playbackStarted = false;
+    playbackPaused = true;
+    playbackEngine.setOutputEnabled(false);
     statusLabel.setText(
         "Playback paused.",
         juce::dontSendNotification);
@@ -1220,12 +1238,10 @@ void MainComponent::pauseProcessedAudio()
 
 void MainComponent::stopProcessedAudio()
 {
-    if (!hasProcessedAudio)
+    if (!playbackStarted)
         return;
 
-    transportSource.stop();
-    transportSource.setPosition(0.0);
-    playbackStarted = false;
+    clearPlayback();
     statusLabel.setText(
         "Playback stopped.",
         juce::dontSendNotification);
@@ -1235,32 +1251,31 @@ void MainComponent::stopProcessedAudio()
 
 void MainComponent::updatePlaybackControls()
 {
-    const bool isPlaying = transportSource.isPlaying();
-    const bool canEdit = !processing && !isPlaying;
-    inputButton.setEnabled(canEdit);
-    outputButton.setEnabled(canEdit);
-    rootNoteBox.setEnabled(canEdit);
-    scaleTypeBox.setEnabled(canEdit);
-    retuneSpeedSlider.setEnabled(canEdit);
-    flexTuneSlider.setEnabled(canEdit);
-    naturalVibratoSlider.setEnabled(canEdit);
-    humanizeSlider.setEnabled(canEdit);
-    transposeSlider.setEnabled(canEdit);
+    const bool isPlaying = playbackStarted && !playbackPaused;
+    const bool canSelectFiles = !processing && !playbackStarted;
+    inputButton.setEnabled(canSelectFiles);
+    outputButton.setEnabled(canSelectFiles);
+    const bool canEditSettings = !processing;
+    rootNoteBox.setEnabled(canEditSettings);
+    scaleTypeBox.setEnabled(canEditSettings);
+    retuneSpeedSlider.setEnabled(canEditSettings);
+    flexTuneSlider.setEnabled(canEditSettings);
+    naturalVibratoSlider.setEnabled(canEditSettings);
+    humanizeSlider.setEnabled(canEditSettings);
+    transposeSlider.setEnabled(canEditSettings);
 
     const bool canPlay =
-        hasProcessedAudio && audioDeviceAvailable && !processing;
+        inputFile.existsAsFile() && audioDeviceAvailable && !processing;
     playButton.setEnabled(canPlay && !isPlaying);
     pauseButton.setEnabled(canPlay && isPlaying);
-    stopButton.setEnabled(
-        canPlay &&
-        (isPlaying || transportSource.getCurrentPosition() > 0.0));
+    stopButton.setEnabled(canPlay && playbackStarted);
 }
 
 void MainComponent::updateProcessButton()
 {
     processButton.setEnabled(
         !processing &&
-        !transportSource.isPlaying() &&
+        !playbackStarted &&
         inputFile.existsAsFile() &&
         outputFile != juce::File());
 }
@@ -1271,6 +1286,7 @@ void MainComponent::updateRetuneSpeedValue()
         juce::String(
             static_cast<int>(retuneSpeedSlider.getValue())) + "%",
         juce::dontSendNotification);
+    updatePlaybackSettings();
 }
 
 void MainComponent::updateFlexTuneValue()
@@ -1278,6 +1294,7 @@ void MainComponent::updateFlexTuneValue()
     flexTuneValueLabel.setText(
         juce::String(static_cast<int>(flexTuneSlider.getValue())) + "%",
         juce::dontSendNotification);
+    updatePlaybackSettings();
 }
 
 void MainComponent::updateNaturalVibratoValue()
@@ -1286,6 +1303,7 @@ void MainComponent::updateNaturalVibratoValue()
         juce::String(
             static_cast<int>(naturalVibratoSlider.getValue())) + "%",
         juce::dontSendNotification);
+    updatePlaybackSettings();
 }
 
 void MainComponent::updateHumanizeValue()
@@ -1293,4 +1311,19 @@ void MainComponent::updateHumanizeValue()
     humanizeValueLabel.setText(
         juce::String(static_cast<int>(humanizeSlider.getValue())) + "%",
         juce::dontSendNotification);
+    updatePlaybackSettings();
+}
+
+void MainComponent::updatePlaybackSettings()
+{
+    playbackEngine.setSettings(RealtimePlaybackSettings{
+        60 + rootNoteBox.getSelectedId() - 1,
+        scaleTypeBox.getSelectedId() == 2
+            ? ScaleType::Minor
+            : ScaleType::Major,
+        static_cast<float>(retuneSpeedSlider.getValue() / 100.0),
+        static_cast<float>(flexTuneSlider.getValue() / 100.0),
+        static_cast<float>(naturalVibratoSlider.getValue() / 100.0),
+        static_cast<float>(humanizeSlider.getValue() / 100.0),
+        static_cast<int>(transposeSlider.getValue())});
 }
