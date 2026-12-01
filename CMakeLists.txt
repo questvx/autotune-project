@@ -54,6 +54,8 @@ target_sources(
     PRIVATE
         src/gui/Main.cpp
         src/gui/MainComponent.cpp
+        src/playback/BoundedAudioFrameQueue.cpp
+        src/playback/RealtimePlaybackEngine.cpp
         src/dsp/pitchShifter/FullBandPitchShifter.cpp
         ${AUTO_TUNE_CORE_SOURCES}
 )
@@ -72,6 +74,7 @@ target_compile_definitions(
 target_link_libraries(
     AutoTuneStandalone
     PRIVATE
+        juce::juce_audio_utils
         juce::juce_gui_extra
         juce::juce_dsp
         juce::juce_recommended_config_flags
@@ -125,5 +128,55 @@ if(BUILD_TESTING)
     set_tests_properties(
         PitchAnalysisDiagnostics
         PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    )
+
+    add_executable(
+        AudioBlockDiagnostics
+        tests/AudioBlockDiagnostics.cpp
+        src/dsp/pitchShifter/FullBandPitchShifter.cpp
+    )
+    target_include_directories(AudioBlockDiagnostics PRIVATE src)
+    target_link_libraries(AudioBlockDiagnostics PRIVATE juce::juce_dsp)
+    add_test(NAME AudioBlockDiagnostics COMMAND AudioBlockDiagnostics)
+
+    add_executable(
+        StatefulCorrectionDiagnostics
+        tests/StatefulCorrectionDiagnostics.cpp
+        ${AUTO_TUNE_CORE_SOURCES}
+    )
+    target_include_directories(StatefulCorrectionDiagnostics PRIVATE src)
+    add_test(
+        NAME StatefulCorrectionDiagnostics
+        COMMAND StatefulCorrectionDiagnostics
+    )
+
+    add_executable(
+        StatefulTransposeDiagnostics
+        tests/StatefulTransposeDiagnostics.cpp
+        src/dsp/pitchShifter/FullBandPitchShifter.cpp
+    )
+    target_include_directories(StatefulTransposeDiagnostics PRIVATE src)
+    target_link_libraries(StatefulTransposeDiagnostics PRIVATE juce::juce_dsp)
+    add_test(
+        NAME StatefulTransposeDiagnostics
+        COMMAND StatefulTransposeDiagnostics
+    )
+
+    add_executable(
+        RealtimePlaybackDiagnostics
+        tests/RealtimePlaybackDiagnostics.cpp
+        src/playback/BoundedAudioFrameQueue.cpp
+        src/playback/RealtimePlaybackEngine.cpp
+        src/dsp/pitchShifter/FullBandPitchShifter.cpp
+        ${AUTO_TUNE_CORE_SOURCES}
+    )
+    target_include_directories(RealtimePlaybackDiagnostics PRIVATE src)
+    target_link_libraries(
+        RealtimePlaybackDiagnostics
+        PRIVATE juce::juce_dsp
+    )
+    add_test(
+        NAME RealtimePlaybackDiagnostics
+        COMMAND RealtimePlaybackDiagnostics
     )
 endif()

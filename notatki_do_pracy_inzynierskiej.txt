@@ -372,3 +372,85 @@ Weryfikacja:
   F0), przesunięcia o +/-1 oraz +/-12 półtonów, długość wyjścia i
   zachowanie identycznego sygnału dla ustawienia 0.
 - Zakres API jest walidowany; wartości poza -12..+12 są odrzucane.
+
+10. Stanowa korekcja w blokach [WAŻNE — PRZYGOTOWANIE PLAYBACKU]
+----------------------------------------------------------------
+Cel:
+Przetwarzać kolejne bloki tego samego pliku bez resetowania decyzji
+nutowych, wygładzania korekcji, overlap-add i stanu fazy na granicy bloku.
+
+Implementacja:
+- AutoPitchCorrectorStream przyjmuje kolejne bloki interleaved i zachowuje
+  między wywołaniami bufor ramek, pending frame stabilizatora,
+  histerezę celu, stan Retune Speed, Humanize i Natural Vibrato,
+  akumulację overlap-add oraz ciągłość przesunięcia fazy.
+- Jedna ramka look-ahead jest potrzebna, ponieważ stabilizator naprawia
+  izolowane błędy na podstawie sąsiedniej ramki. Końcowa ramka jest
+  domykana przez finish() z dopełnieniem zerami.
+- Logika lokalnego wygładzania i histerezy jest współdzielona z
+  dotychczasową ścieżką pełnobuforową.
+- Procesor udostępnia gotowe próbki po przetworzeniu bez wymogu, aby
+  granice bloków wejściowych pokrywały się z hopem analizy.
+
+Weryfikacja:
+- StatefulCorrectionDiagnostics porównuje wynik pełnobuforowy ze strumieniowym
+  dla mono i stereo, bloków 64, 512 próbek oraz nieregularnej sekwencji
+  bloków.
+- Test obejmuje zmianę wysokości, krótki fragment bezdźwięczny,
+  niepełną ramkę końcową i pusty strumień.
+- W tych przypadkach próbki wyjściowe i diagnostyka ramek zgadzają się
+  z wynikiem pełnobuforowym; maksymalna różnica próbek musi być <= 1e-6.
+- Cele aplikacji i testów budują się; przechodzą
+  StatefulCorrectionDiagnostics, PitchAnalysisDiagnostics i PSOLADiagnostics.
+
+Ograniczenia:
+- To jest stanowy rdzeń DSP; GUI wywołuje go w workerze podczas renderowania
+  pliku przed playbackiem, nie w callbacku audio.
+- Procesor nadal przechowuje bufory wejścia i overlap-add rosnące z
+  długością utworu oraz wykonuje alokacje. Nie należy wywoływać go
+  bezpośrednio w audio callbacku; ograniczone bufory nadal są potrzebne.
+
+11. Stanowy transpose pełnopasmowy w blokach [PRZYGOTOWANIE PLAYBACKU]
+---------------------------------------------------------------------
+Cel:
+Przyjmować kolejne fragmenty mono lub stereo i zachować wynik transpose
+niezależny od rozmiaru bloków wejściowych.
+
+Implementacja:
+- FullBandPitchShifterStream buforuje kolejne bloki i przy finish()
+  renderuje je tym samym algorytmem co pełnobuforowy FullBandPitchShifter.
+- Obsługiwany jest ten sam zakres półtonów -12..+12 i 1 lub 2 kanały.
+- Pusty strumień jest poprawny; niepoprawne ustawienia są odrzucane.
+
+Weryfikacja:
+- StatefulTransposeDiagnostics porównuje wynik mono i stereo z rendererem
+  pełnobuforowym dla bloków 64, 512 próbek i nieregularnej sekwencji.
+- Weryfikowany jest także brak zmiany sygnału przy 0 półtonach oraz
+  poprawna obsługa pustego i niepoprawnego strumienia.
+
+Ograniczenia:
+- Bloki wejściowe są buforowane do finish(); ten procesor nie dostarcza
+  próbek gotowych do odtworzenia podczas processBlock().
+- Pamięć rośnie z długością pliku, a renderowanie alokuje bufory.
+  Wywoływać z worker/pre-render, nie z audio callbacku.
+
+12. Integracja playbacku w GUI [MVP]
+------------------------------------
+Implementacja:
+- Renderowanie korekcji i transpose odbywa się w tle przez
+  AutoPitchCorrectorStream i FullBandPitchShifterStream, z blokami wejścia
+  po 4096 ramek.
+- Po udanym eksporcie bufor wyniku jest przekazywany do JUCE
+  AudioTransportSource; GUI udostępnia Play, Pause i Stop.
+- Audio callback odczytuje tylko gotowy bufor. Ustawienia są zablokowane
+  podczas odtwarzania; wybór nowego pliku czyści poprzedni wynik.
+- Brak seek, zmian ustawień w trakcie odtwarzania i wejścia z mikrofonu.
+
+Weryfikacja:
+- Zbudować AutoTuneStandalone oraz wszystkie cele testowe.
+- Uruchomić CTest; ręcznie sprawdzić mono/stereo WAV, Play/Pause/Stop,
+  zakończenie utworu oraz zachowanie eksportu.
+
+Ograniczenia:
+- To jest playback wyniku po pełnym renderze, nie korekcja na żywo.
+- Bufory pełnego pliku i pamięć playbacku nadal zależą od długości nagrania.

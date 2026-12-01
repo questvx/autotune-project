@@ -4,6 +4,7 @@
 #include "../../scale/Scale.h"
 
 #include <cstddef>
+#include <memory>
 #include <vector>
 
 struct PitchCorrectionFrameDiagnostics
@@ -68,4 +69,48 @@ public:
         float naturalVibrato = 0.0f,
         float humanize = 0.0f
     );
+};
+
+class AutoPitchCorrectorStream
+{
+public:
+    AutoPitchCorrectorStream(
+        unsigned int channelCount,
+        unsigned int referenceChannel,
+        float sampleRate,
+        const Scale& scale,
+        size_t frameSize,
+        size_t hopSize,
+        float minFrequency,
+        float maxFrequency,
+        float retuneSpeed,
+        bool phaseAlignmentEnabled = true,
+        bool phaseContinuityEnabled = true,
+        float flexTune = 0.0f,
+        float naturalVibrato = 0.0f,
+        float humanize = 0.0f);
+    ~AutoPitchCorrectorStream();
+
+    AutoPitchCorrectorStream(const AutoPitchCorrectorStream&) = delete;
+    AutoPitchCorrectorStream& operator=(
+        const AutoPitchCorrectorStream&) = delete;
+    AutoPitchCorrectorStream(AutoPitchCorrectorStream&&) noexcept;
+    AutoPitchCorrectorStream& operator=(
+        AutoPitchCorrectorStream&&) noexcept;
+
+    bool isValid() const;
+    bool processBlock(
+        const std::vector<float>& interleavedInput,
+        AutoPitchCorrectionResult& output);
+    bool setParameters(
+        const Scale& scale,
+        float retuneSpeed,
+        float flexTune,
+        float naturalVibrato,
+        float humanize);
+    bool finish(AutoPitchCorrectionResult& output);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl;
 };

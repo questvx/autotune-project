@@ -2,6 +2,7 @@
 
 #include "../pitchAnalysis/PitchAnalysisResult.h"
 
+#include <cstddef>
 #include <vector>
 
 struct TrackedPitchFrame
@@ -16,8 +17,33 @@ struct TrackedPitchFrame
 class PitchFrameStabilizer
 {
 public:
+    static TrackedPitchFrame makeTrackedFrame(
+        const PitchAnalysisResult& analysis,
+        float minFrequency,
+        float maxFrequency);
+
+    static TrackedPitchFrame stabilizeLocalFrame(
+        const TrackedPitchFrame* previous,
+        TrackedPitchFrame current,
+        const TrackedPitchFrame* next);
+
     static std::vector<TrackedPitchFrame> stabilize(
         const std::vector<PitchAnalysisResult>& analysis,
         float minFrequency,
         float maxFrequency);
+};
+
+class PitchFrameStabilizerState
+{
+public:
+    TrackedPitchFrame process(TrackedPitchFrame frame);
+    void reset();
+
+private:
+    int acceptedTargetMidi = -1;
+    float acceptedTargetFrequency = 0.0f;
+    int candidateTargetMidi = -1;
+    float candidateTargetFrequency = 0.0f;
+    std::size_t candidateFrameCount = 0;
+    std::size_t unvoicedFrameCount = 0;
 };

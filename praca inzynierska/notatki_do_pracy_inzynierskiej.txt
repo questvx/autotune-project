@@ -1,0 +1,492 @@
+NOTATKI DO PRACY INŻYNIERSKIEJ
+Problemy i poprawki w prototypie AutoTune
+
+OZNACZENIA WAŻNOŚCI
+-------------------
+[KLUCZOWE] Bezpośrednio związane z głównym problemem lub wnioskiem pracy.
+[WAŻNE] Istotna funkcja, poprawka albo wynik walidacji.
+[POTWIERDZONE] Poparte pomiarem, testem lub odsłuchem.
+[POBOCZNE] Dodatkowa obserwacja; nie jest głównym wynikiem.
+[HISTORYCZNE] Ustawienie lub etap z wcześniejszego pomiaru.
+[DO WERYFIKACJI] Wymaga dalszego testu przed wyciągnięciem wniosku.
+
+NAJWAŻNIEJSZY WNIOSEK
+--------------------
+[KLUCZOWE] Artefakty w badanym wokalu powstawały w PSOLA, ponieważ
+tracker wybierał najsilniejszy szczyt zamiast najbliższego przewidywanej
+pozycji. Wybór najbliższego dodatniego maksimum lokalnego ograniczył
+przeskoki znaczników i poprawił odsłuch. Samo ramkowanie oraz zewnętrzne
+składanie ramek zostały sprawdzone osobno i nie wprowadzały słyszalnej
+zmiany.
+
+Cel prac [KONTEKST]
+-------
+Projekt jest prototypem offline do analizy wysokości dźwięku i korekcji
+intonacji. Prace koncentrowały się na sprawdzeniu algorytmu PSOLA,
+poprawieniu analizy nut oraz połączeniu analizy z automatyczną korekcją.
+Do testów użyto sygnałów sinusoidalnych o znanych częstotliwościach,
+co pozwoliło porównywać wynik programu z oczekiwanym wynikiem.
+
+1. Niepoprawne dzialanie PSOLA [WAŻNE — PODSTAWA DSP]
+------------------------------
+Problem:
+Początkowa wersja PSOLA nie przesuwała poprawnie wysokości dla wszystkich
+testowanych częstotliwości. Samo rozmieszczanie ziaren nie zapewniało
+stabilnej zmiany tonu, a miejsca nakładania mogły powodować spadki poziomu
+sygnału.
+
+Poprawka:
+Ziarna sygnału są przeskalowywane do okresu syntezy wynikającego z zadanej
+zmiany wysokości. Do łączenia ziaren wykorzystano okno Hann oraz
+normalizację sumy nakładających się okien. Dodano też zabezpieczenie
+przed położeniem znacznika okresu poza zakresem próbek.
+
+Weryfikacja:
+Test PSOLADiagnostics sprawdza zachowanie dla sinusów 220, 440 i 880 Hz,
+zarówno bez zmiany tonu, jak i przy przesunięciach o oktawę. Sprawdza
+również, czy nakładanie ziaren nie powoduje nieakceptowalnych ubytków
+poziomu sygnału.
+
+2. Wykrywanie niewlasciwego okresu podstawowego [WAŻNE]
+------------------------------------------------
+Problem:
+Autokorelacja potrafiła wybrać późniejszy lokalny szczyt zamiast
+najwcześniejszego wiarygodnego maksimum. Mogło to prowadzić do wykrycia
+wielokrotności okresu podstawowego, a w konsekwencji do błędnej
+częstotliwości, np. zbliżonej do 97,8 Hz dla tonu 880 Hz.
+
+Poprawka:
+Detektor wybiera pierwsze lokalne maksimum autokorelacji spełniające
+warunek akceptacji. Ogranicza to ryzyko wyboru podharmonicznej.
+
+Weryfikacja:
+PitchAnalysisDiagnostics analizuje wszystkie ramki plikow sinusoidalnych
+220 Hz i 880 Hz i porownuje wykryta czestotliwosc z wartoscia oczekiwana.
+
+3. Przypisywanie nut do skali [WAŻNE — NIEZWIĄZANE BEZPOŚREDNIO Z ARTEFAKTAMI]
+-----------------------------
+Problem:
+Sprawdzanie, czy nuta należy do skali, nieprawidłowo uwzględniało
+oktawy i resztę z dzielenia dla ujemnych wartości. W efekcie ta sama klasa
+wysokości mogła być rozpoznawana inaczej w różnych oktawach; przykładem
+było błędne odrzucanie nuty A w skali C-dur.
+
+Poprawka:
+Numer MIDI i dźwięk podstawowy skali są najpierw normalizowane do zakresu
+klas wysokości od 0 do 11. Dopiero potem porównywany jest stopień skali.
+
+Weryfikacja:
+Test sprawdza nuty A o numerach MIDI 45, 57 i 69 w skali C-dur.
+
+4. Nadmiarowe ramki na koncu nagrania [POBOCZNE]
+-------------------------------------
+Problem:
+Generator ramek tworzył niepotrzebne krótkie ramki na końcu pliku.
+Utrudniało to interpretację liczby ramek oraz informacji o dopełnieniu
+zerami.
+
+Poprawka:
+Skorygowano obliczanie liczby ramek tak, aby powstawała tylko ramka
+potrzebna do obsłużenia pozostałej części sygnału. Informacja o
+dopełnieniu jest wyliczana na podstawie rzeczywistej długości ostatniej
+ramki.
+
+5. Polaczenie analizy i automatycznej korekcji [WAŻNE — INTEGRACJA]
+----------------------------------------------
+Problem:
+Wcześniej analiza nut i demonstracja PSOLA były oddzielnymi ścieżkami.
+Docelowa wysokość nie była wyznaczana automatycznie z wyniku analizy.
+
+Poprawka:
+Dodano AutoPitchCorrector, który dla kolejnych ramek:
+- wykrywa wysokość i wybiera dozwoloną nutę w zadanej skali,
+- oblicza odchylenie w centach,
+- wygładza wielkość korekcji za pomocą modułu RetuneSpeed,
+- przelicza korekcję na współczynnik zmiany tonu i uruchamia PSOLA,
+- składa wynikowe ramki z normalizacją okna Hann.
+
+Podczas testu C#4 pozostawał w wyniku blisko 277 Hz mimo tego, że analiza
+poprawnie wybierała C4 jako cel. Jednorazowe przetworzenie całego tonu
+przez PSOLA dawało wynik bliski 262 Hz, co wskazało na problem w łączeniu
+osobno przetwarzanych ramek: ich fazy nie były zgodne. Dodano dopasowanie
+fazy ramki do już złożonego fragmentu sygnału w obszarze nakładania.
+Po poprawce diagnostyka automatycznej korekcji C#4 do C4 przechodzi.
+
+Konfiguracja przykładu w main.cpp:
+- skala: C-dur,
+- rozmiar ramki: 2048 probek,
+- krok ramki: 512 probek,
+- zakres detekcji: 50-1000 Hz,
+- szybkosc wygladzania korekcji: 0,2,
+- plik wejsciowy: assets/szklanki.wav,
+- plik wynikowy: output.wav.
+
+Zakres weryfikacji i ograniczenia [WAŻNE]
+--------------------------------
+Po poprawkach budowanie projektu kończy się powodzeniem. Przechodzą testy
+PSOLADiagnostics i PitchAnalysisDiagnostics. Testy obejmują znane sinusy,
+wybrane przesunięcia oktawowe, przynależność nut A do C-dur oraz
+automatyczną korekcję C#4 do C4.
+
+Testy syntetyczne potwierdzają działanie wybranych elementów DSP, ale nie
+potwierdzają samodzielnie jakości brzmienia na wokalu. Dodatkowo, nowy
+tracker pitch-mark został sprawdzony na fragmencie wokalnym 9,9–10,7 s,
+a użytkownik potwierdził poprawę odsłuchową. Nie jest to jeszcze
+walidacja całego nagrania ani różnych głosów i samogłosek.
+Program jest przetwarzaniem offline; nie jest to jeszcze system czasu
+rzeczywistego. Dalsza weryfikacja powinna obejmować całe nagranie,
+różne samogłoski, wysokości i przejścia między nutami.
+
+6. Obserwacje dopasowania fazy na wokalu [POBOCZNE — WCZEŚNIEJSZA HIPOTEZA]
+----------------------------------------
+Data pomiaru: 2026-11-24
+
+Cel:
+Sprawdzić, czy dopasowanie fazy może przyczyniać się do słyszalnego
+falowania lub bulgotania głosu, niezależnie od zmian wykrytego F0
+i wybranego celu nutowego.
+
+Warunki pomiaru:
+Uruchomiono aktualny build aplikacji na pliku rainbow2.wav w osobnym
+katalogu tymczasowym, bez nadpisywania plików wynikowych w projekcie.
+Build zakończył działanie kodem 0 i utworzył plik output_3.wav.
+Użyte ustawienia z main.cpp: 44,1 kHz, ramka 2048 próbek, krok 512 próbek,
+zakres 50-1000 Hz, C-dur i retuneSpeed = 0,05.
+W logu znaleziono 2429 ramek, z czego w 1754 ramkach PSOLA było aktywne.
+
+Wyniki:
+Porównano 1337 sąsiednich par ramek, w których PSOLA było aktywne, stabilny
+cel MIDI był taki sam, a zmiana F0 i ratio pozostawała poniżej 25 centów.
+Zmiana phaseShiftSamples po uwzględnieniu zawijania o okres docelowej nuty
+miała medianę 18 próbek, 90. percentyl 47 próbek, 99. percentyl 84 próbki,
+a maksimum 111 próbek. Przy 44,1 kHz odpowiada to odpowiednio około
+0,41 ms, 1,07 ms, 1,90 ms i 2,52 ms.
+
+Przykład z logu:
+Między 2,519 s a 2,531 s F0 wynosiło około 103,2 Hz w obu ramkach,
+cel pozostawał MIDI 43, a ratio wynosiło 0,961. Przesunięcie fazy zmieniło
+się z -190 do +151 próbek. Okres celu wynosił około 450 próbek, więc po
+odjęciu pełnego okresu zmiana nadal wynosi około 109 próbek. To wskazuje,
+że przesunięcie potrafi zmienić się znacząco nawet przy prawie stałym F0,
+celu i ratio.
+
+Interpretacja i ograniczenia:
+Wynik jest zgodny z hipotezą, że niezależne wybieranie przesunięcia dla
+każdej ramki może dodawać niestabilność fazową i zmiany barwy. Nie dowodzi
+jednak, że to jedyna przyczyna słyszalnego efektu. Wartości bliskie
+przeciwnym końcom zakresu, np. +225 i -225 próbek dla celu około 98 Hz,
+mogą oznaczać prawie ten sam punkt fazy, bo okres wynosi około 450 próbek.
+Dlatego surowej różnicy przesunięć nie należy interpretować bez
+uwzględnienia okresu.
+
+Obecna metoda znajduje przesunięcie o największej znormalizowanej
+korelacji między przetworzoną ramką a już złożonym wyjściem. Każda ramka
+jest optymalizowana niezależnie; wynik nie jest ograniczany przez
+przesunięcie poprzedniej ramki. Zakres poszukiwania może wynosić do połowy
+okresu docelowego pitchu. Ponadto wybrane przesunięcie cykliczne jest
+stosowane do całej ramki, mimo że korelacja liczona jest tylko na obszarze,
+w którym istnieje wcześniejsze nakładane wyjście. To może zmieniać również
+fragment ramki poza obszarem użytym do oceny dopasowania.
+
+Wykonane testy diagnostyczne:
+1. Do diagnostyki ramki dodano znormalizowaną korelację najlepszego
+   przesunięcia, limit przeszukiwania, flagę osiągnięcia granicy oraz
+   informację, czy dopasowanie było możliwe. Parametr
+   phaseAlignmentEnabled pozwala porównać oba warianty; domyślnie
+   dopasowanie pozostaje włączone.
+2. Na stałym sinusie C#4 (277,18 Hz) z korekcją do C4 (261,63 Hz)
+   dopasowanie było ważne w 169 ramkach, średnia korelacja wyniosła
+   0,9928, a granica zakresu została osiągnięta 5 razy. Po odwinięciu
+   zmiany przesunięcia modulo okresu mediana zmiany ze znakiem wyniosła
+   -30 próbek; 90. percentyl wartości bezwzględnej to 47 próbek,
+   99. percentyl i maksimum to 62 próbki. Różnica F0 wejścia i celu
+   przewiduje naturalny dryf fazy około -30 próbek na krok 512 próbek;
+   90. percentyl reszty po odjęciu tego dryfu wyniósł 16,6 próbek.
+   Nie należy więc traktować całej zmiany przesunięcia jako jitteru
+   ani karać jej bez modelowania różnicy częstotliwości.
+3. Ten sam sinus wyrenderowano z alignerem i bez niego, przy tych samych
+   decyzjach nutowych i ratio. F0 wyjścia z alignerem wyniosło 261,67 Hz,
+   a bez alignera 277,22 Hz (czyli pozostało bliskie F0 wejściowemu).
+   RMS różnicy renderów wyniósł 0,4238. W tym kontrolowanym przypadku
+   dopasowanie fazy jest potrzebne, aby overlap-add zachował przesunięty
+   pitch.
+4. Dodano także przypadek zmiennego F0 z krótką ciszą. Potwierdza on
+   poprawność diagnostyki w warunkach innych niż stały sinus, bez
+   narzucania arbitralnego progu na zmianę fazy.
+5. Wykonano A/B na rainbow2.wav. Oba renderowania zachowały identyczne
+   decyzje pitch/target/ratio. W 1754 ramkach dopasowanie było ważne;
+   średnia korelacja wyniosła 0,9465, granica została osiągnięta 67 razy.
+   Mediana zmiany przesunięcia ze znakiem wyniosła -3 próbki, 90. percentyl
+   zmiany bezwzględnej 47 próbek, 99. percentyl 84 próbki, maksimum
+   114 próbek. 90. percentyl reszty względem prostego przewidywanego
+   dryfu wyniósł 49,0 próbek. RMS różnicy wokalnych renderów wyniósł
+   0,01458.
+
+Interpretacja i dalsze kroki:
+Porównanie izoluje działanie alignera, ponieważ analiza F0, cele i ratio
+były takie same w obu renderach. Wynik na sinusie pokazuje, że nie należy
+wyłączać alignera ani ograniczać przesunięcia tylko dlatego, że zmienia
+się ono między ramkami. Na wokalu zmierzone korelacje i reszty nie
+rozstrzygają, czy aligner odpowiada za słyszalne bulgotanie; potrzebne jest
+odsłuchanie plików A/B. Render z alignerem i bez niego znajduje się w
+build/phase-comparison jako rainbow2_phase_alignment_on.wav oraz
+rainbow2_phase_alignment_off.wav.
+
+W momencie tego pomiaru nie dodano stabilizacji fazy ani ograniczenia przesuwania do
+obszaru nakładania: dane nie uzasadniają jeszcze takiej zmiany, a prosta
+kara za zmianę przesunięcia mogłaby tłumić oczekiwany dryf wynikający z
+różnicy F0 i celu. Następnym krokiem jest odsłuchanie obu renderów i
+zapisanie, który brzmi lepiej oraz w których fragmentach. Dopiero wtedy
+warto rozważyć regularyzację z uwzględnieniem przewidywanego dryfu i
+ponownie porównać jakość oraz ciągłość.
+
+Późniejsze testy wskazały wybór pitch-mark jako przyczynę artefaktów na
+badanym fragmencie wokalu (sekcja 7). Dopasowanie fazy pozostaje ważnym
+elementem zachowania zmienionej wysokości przy overlap-add, ale nie było
+główną przyczyną zidentyfikowanego problemu.
+
+Uwaga o konfiguracji [HISTORYCZNE]:
+Ustawienia wypisane w starszej sekcji konfiguracji przykładu są
+historyczne. Pomiar z 2026-11-24 używał ustawień wymienionych powyżej.
+Komunikat w main.cpp został poprawiony i jest zgodny z nazwą
+output_3.wav.
+
+7. Artefakty PSOLA i wybór znaczników pitch-mark [KLUCZOWE — GŁÓWNY WYNIK]
+---------------------------------------------------------------------------
+Data pomiaru: 2026-11-26
+
+Objaw:
+W nagraniu wokalnym słyszalne były szorstkie, „skrobiące” artefakty.
+Oryginalny sygnał dry był czysty, ale artefakt pozostawał w renderze
+identity PSOLA przy ratio równym 1. Zmiana Retune Speed i Natural Vibrato
+nie usuwała go. To wskazywało na rekonstrukcję PSOLA, a nie na wybór nuty
+docelowej.
+
+Testy rozdzielające przyczynę:
+- [POTWIERDZONE] Round-trip bez PSOLA: sygnał podzielono na ramki i
+  złożono oknem Hann z normalizacją. Dla fragmentu 9,9–10,7 s błąd
+  względem dry wyniósł RMS 7,51628e-09, maksymalny błąd bezwzględny
+  5,96046e-08. Sam generator ramek i zewnętrzne overlap-add nie
+  wprowadzały słyszalnej zmiany.
+- [POTWIERDZONE] Identity PSOLA nadal różniło się od dry i zachowywało
+  artefakt, więc źródła szukano w znacznikach lub składaniu ziaren PSOLA.
+- [POBOCZNE] Zmiana wariantu vibrato i porównanie korekcji adaptacyjnej
+  ze stałym ratio nie wyjaśniły artefaktu.
+
+Zidentyfikowana przyczyna:
+PitchMarks::detect przewidywał położenie kolejnego cyklu, po czym
+wybierał najsilniejszą próbkę w oknie o promieniu 10% okresu. W sygnale
+wokalnym względna amplituda pobliskich szczytów zmienia się wraz z
+harmonicznymi i formantami. Wybór najsilniejszego szczytu mógł więc
+przeskakiwać między lokalnymi maksimami i przesuwać centra ziaren.
+
+Dla fragmentu 9,9–10,7 s nominalny okres wynosił około 167 próbek.
+Przed poprawką odstępy znaczników mieściły się w zakresie 150–183
+próbek; 361 z 703 odstępów odbiegało od okresu ramki o więcej niż
+jedną próbkę.
+
+Poprawka:
+Tracker wybiera teraz dodatnie maksimum lokalne najbliższe przewidywanej
+pozycji cyklu. Przy równej odległości wybiera szczyt o większej
+amplitudzie. Jeżeli w oknie nie ma takiego maksimum, używany jest
+dotychczasowy wybór najsilniejszej próbki jako fallback. FrameGenerator.cpp
+nie był zmieniany.
+
+Wyniki po poprawce:
+- Zakres odstępów znaczników: 162–170 próbek, mediana 167.
+- Odstępy różniące się o więcej niż jedną próbkę: 150 z 702.
+- RMS różnicy identity PSOLA względem dry spadł z 0,0402241 do 0,0155016.
+  RMS opisuje różnicę próbek; nie jest samodzielną oceną jakości
+  percepcyjnej.
+- [POTWIERDZONE ODSŁUCHEM] Wariant nearest-peak identity PSOLA i
+  frame round-trip zabrzmiały dobrze.
+
+Walidacja:
+- Dodano test syntetyczny z naprzemiennie silniejszymi pobliskimi
+  szczytami; nowy tracker utrzymuje błąd odstępu nie większy niż
+  jedną próbkę.
+- PSOLADiagnostics i PitchAnalysisDiagnostics przeszły.
+- AutoTuneStandalone zbudował się poprawnie.
+- Render porównawczy znajduje się w:
+  build\artifact-investigation\nearest-peak-production-validation\renders\
+
+Ograniczenie:
+[DO WERYFIKACJI] Potwierdzenie odsłuchowe i pomiary dotyczą badanego
+fragmentu. Poprawkę należy jeszcze sprawdzić na całym nagraniu, innych
+samogłoskach, wysokościach, vibrato i przejściach między nutami.
+
+8. Obsługa plików stereo [WAŻNE — ROZSZERZENIE TORU AUDIO]
+----------------------------------------------------------
+Cel:
+Umożliwić wczytywanie i eksport plików WAV mono oraz stereo bez
+niezamierzonego downmixu i bez niezależnej korekcji kanałów, która
+mogłaby powodować ruch obrazu stereo.
+
+Implementacja:
+- WavReader przechowuje próbki interleaved i akceptuje WAV-y jedno- oraz
+  dwukanałowe. Pliki z większą liczbą kanałów są jawnie odrzucane.
+- Analizę F0 wykonuje się na kanale o większej łącznej energii. Wspólne
+  pitch-marki, ratio korekcji i przesunięcie fazy są następnie używane
+  dla obu kanałów.
+- Sygnały L/R pozostają oddzielne w pamięci, podglądzie przebiegu i
+  eksporcie; wynikowy WAV zachowuje liczbę kanałów wejścia.
+- Wejście mono korzysta z dotychczasowej ścieżki przetwarzania.
+
+Weryfikacja:
+- Test syntetyczny potwierdza zachowanie relacji amplitudy i przeciwnej
+  polaryzacji między kanałami po wspólnej korekcji.
+- Test pliku WAV potwierdza odczyt dwóch kanałów w kolejności
+  interleaved i zachowanie ich próbek.
+- Test sprawdza również stereo z sygnałem tylko w prawym kanale oraz
+  zgodność wyjścia mono ze starą ścieżką.
+- Cele AutoTuneStandalone, AutoTuneEngineering i
+  PitchAnalysisDiagnostics zbudowały się; testy
+  PitchAnalysisDiagnostics oraz PSOLADiagnostics przeszły.
+
+Ograniczenia:
+[DO WERYFIKACJI] Wspólna analiza wybiera kanał o większej energii.
+Założeniem jest, że stereo zawiera ten sam główny materiał wokalny w
+obu kanałach. Obsługa wielokanałowa powyżej stereo, niezależnych źródeł
+nut w L/R i wejścia mikrofonowego nie jest częścią tej zmiany.
+
+9. Transpozycja z interfejsu [WAŻNE — FUNKCJA UŻYTKOWA]
+-------------------------------------------------------
+Cel:
+Umożliwić przesunięcie wysokości przetworzonego dźwięku o zadaną liczbę
+półtonów bez zmiany długości nagrania.
+
+Implementacja:
+- Suwak Transpose w GUI wybiera całkowitą wartość od -12 do +12
+  półtonów; wartość początkowa 0 oznacza brak transpozycji.
+- Transpozycja jest osobnym etapem po automatycznej korekcji i nie
+  korzysta z detektora F0 ani decyzji o dźwięczności ramki.
+- Pełnopasmowy shifter używa STFT, vocodera fazowego i zmiany
+  częstotliwości próbkowania po time-stretchingu, aby zmienić wysokość
+  bez zmiany końcowej długości nagrania.
+- Ten sam przebieg fazy jest współdzielony przez kanały stereo.
+- Transpozycja obejmuje również materiał bez określonego F0, szum i
+  transjenty; może przez to zmienić barwę i charakter ataku dźwięków.
+
+Weryfikacja:
+- Test stereo sprawdza tony 440 Hz i 1370 Hz (poza zakresem detekcji
+  F0), przesunięcia o +/-1 oraz +/-12 półtonów, długość wyjścia i
+  zachowanie identycznego sygnału dla ustawienia 0.
+- Zakres API jest walidowany; wartości poza -12..+12 są odrzucane.
+
+10. Stanowa korekcja w blokach [WAŻNE — PRZYGOTOWANIE PLAYBACKU]
+----------------------------------------------------------------
+Cel:
+Przetwarzać kolejne bloki tego samego pliku bez resetowania decyzji
+nutowych, wygładzania korekcji, overlap-add i stanu fazy na granicy bloku.
+
+Implementacja:
+- AutoPitchCorrectorStream przyjmuje kolejne bloki interleaved i zachowuje
+  między wywołaniami bufor ramek, pending frame stabilizatora,
+  histerezę celu, stan Retune Speed, Humanize i Natural Vibrato,
+  akumulację overlap-add oraz ciągłość przesunięcia fazy.
+- Jedna ramka look-ahead jest potrzebna, ponieważ stabilizator naprawia
+  izolowane błędy na podstawie sąsiedniej ramki. Końcowa ramka jest
+  domykana przez finish() z dopełnieniem zerami.
+- Logika lokalnego wygładzania i histerezy jest współdzielona z
+  dotychczasową ścieżką pełnobuforową.
+- Procesor udostępnia gotowe próbki po przetworzeniu bez wymogu, aby
+  granice bloków wejściowych pokrywały się z hopem analizy.
+
+Weryfikacja:
+- StatefulCorrectionDiagnostics porównuje wynik pełnobuforowy ze strumieniowym
+  dla mono i stereo, bloków 64, 512 próbek oraz nieregularnej sekwencji
+  bloków.
+- Test obejmuje zmianę wysokości, krótki fragment bezdźwięczny,
+  niepełną ramkę końcową i pusty strumień.
+- W tych przypadkach próbki wyjściowe i diagnostyka ramek zgadzają się
+  z wynikiem pełnobuforowym; maksymalna różnica próbek musi być <= 1e-6.
+- Cele aplikacji i testów budują się; przechodzą
+  StatefulCorrectionDiagnostics, PitchAnalysisDiagnostics i PSOLADiagnostics.
+
+Ograniczenia:
+- To jest stanowy rdzeń DSP; GUI wywołuje go w workerze podczas renderowania
+  pliku przed playbackiem, nie w callbacku audio.
+- Procesor nadal przechowuje bufory wejścia i overlap-add rosnące z
+  długością utworu oraz wykonuje alokacje. Nie należy wywoływać go
+  bezpośrednio w audio callbacku; ograniczone bufory nadal są potrzebne.
+
+11. Stanowy transpose pełnopasmowy w blokach [PRZYGOTOWANIE PLAYBACKU]
+---------------------------------------------------------------------
+Cel:
+Przyjmować kolejne fragmenty mono lub stereo i zachować wynik transpose
+niezależny od rozmiaru bloków wejściowych.
+
+Implementacja:
+- FullBandPitchShifterStream buforuje kolejne bloki i przy finish()
+  renderuje je tym samym algorytmem co pełnobuforowy FullBandPitchShifter.
+- Obsługiwany jest ten sam zakres półtonów -12..+12 i 1 lub 2 kanały.
+- Pusty strumień jest poprawny; niepoprawne ustawienia są odrzucane.
+
+Weryfikacja:
+- StatefulTransposeDiagnostics porównuje wynik mono i stereo z rendererem
+  pełnobuforowym dla bloków 64, 512 próbek i nieregularnej sekwencji.
+- Weryfikowany jest także brak zmiany sygnału przy 0 półtonach oraz
+  poprawna obsługa pustego i niepoprawnego strumienia.
+
+Ograniczenia:
+- Bloki wejściowe są buforowane do finish(); ten procesor nie dostarcza
+  próbek gotowych do odtworzenia podczas processBlock().
+- Pamięć rośnie z długością pliku, a renderowanie alokuje bufory.
+  Wywoływać z worker/pre-render, nie z audio callbacku.
+
+12. Playback strumieniowy w GUI
+-------------------------------
+Implementacja (stan na 2026-12-01):
+- RealtimePlaybackEngine przetwarza wejściowy WAV w workerze w blokach po
+  2048 ramek. Próbki trafiają do ograniczonej kolejki; jej pojemność wynosi
+  32768 ramek, a start playbacku wymaga wstępnego zapełnienia 8192 ramek.
+- Worker kolejno wykonuje korekcję przez AutoPitchCorrectorStream,
+  transpozycję przez FullBandPitchShifterStream i resampling do częstotliwości
+  urządzenia wyjściowego.
+- Callback audio odczytuje dane z kolejki; gdy brakuje próbek przed
+  zakończeniem workera, zliczane są underruny. Nie wykonuje korekcji ani
+  dostępu do pliku WAV.
+- GUI udostępnia Play, Pause i Stop. Ten tryb odtwarza plik, nie koryguje
+  wejścia mikrofonowego i nie jest jeszcze wtyczką VST.
+
+Weryfikacja:
+- Build AutoTuneStandalone w konfiguracji Release zakończył się powodzeniem.
+- RealtimePlaybackDiagnostics przeszedł (1/1).
+- W pełnym odtworzeniu pliku aaa_eee.wav w Release zarejestrowano 0
+  brakujących ramek i 0 callbacków z underrunem.
+
+13. Pomiar wydajności i kierunki optymalizacji
+----------------------------------------------
+Wynik jednego pełnego odtworzenia Release:
+- DSP avg/max: 14,9% / 23,1%.
+- Średnie obciążenie etapów: korekcja 13,1%, transpozycja 1,7%,
+  resampling 0,0%, pozostała praca bloku 0,1%.
+- Gaps: 0 ramek (0 callbacków).
+- Minimum queue: 0 ramek po naturalnym zakończeniu utworu. Sama pusta
+  kolejka przy EOF nie oznacza underrunu, jeśli licznik gaps wynosi 0.
+
+Interpretacja:
+- W tym pomiarze Release odtwarzał bez przerw i miał wyraźny zapas czasu.
+  Korekcja pitchu była najdroższym z mierzonych etapów, ale jej udział
+  wyniósł 13,1% czasu audio. Sam ten wynik nie uzasadnia optymalizacji
+  algorytmu dla aktualnego playbacku.
+- Wcześniejszy pomiar Debug wskazywał obciążenie powyżej 150%, ponad 200%
+  maksymalnie i ponad 600 tys. brakujących ramek. Nie należy utożsamiać tego
+  wyniku z aktualnym pomiarem Release.
+- Są to pomiary jednego pliku i konfiguracji, a nie gwarancja wydajności
+  dla innych nagrań, urządzeń ani przyszłej wtyczki. Częstotliwość wyjściowa
+  i dokładne warunki testu wymagają zapisania przed użyciem wyniku w pracy.
+
+Plan dla przyszłej korekcji czasu rzeczywistego i VST (niezaimplementowany):
+1. Zmierzyć procesor dla bloków 64, 128, 256 i 512 ramek oraz typowych
+   częstotliwości próbkowania. Obecny test playbacku używa bloków 2048 ramek,
+   więc nie zastępuje testu z rozmiarami bloków hosta VST.
+2. Wtyczka powinna przygotować stan DSP i bufory robocze przed rozpoczęciem
+   przetwarzania audio. W callbacku nie wykonywać alokacji pamięci, operacji
+   na plikach, logowania, oczekiwania na kolejkę ani blokad mutex.
+3. Ponownie używać buforów roboczych i ograniczyć kopie oraz alokacje
+   wykonywane dla każdego bloku. Diagnostykę ramek pomijać w ścieżce czasu
+   rzeczywistego, jeśli nie jest potrzebna do dźwięku.
+4. Optymalizować najpierw etap, który przekroczy budżet w teście małych
+   bloków. Obecny pomiar wskazuje korekcję jako główny koszt, ale nie dowodzi,
+   że będzie ona wąskim gardłem w każdej konfiguracji.
