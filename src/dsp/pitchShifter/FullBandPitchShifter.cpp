@@ -270,13 +270,32 @@ std::vector<float> FullBandPitchShifter::processInterleaved(
 
 struct FullBandPitchShifterStream::Impl
 {
-    Impl(unsigned int configuredChannelCount, int configuredSemitones)
-        : channelCount(configuredChannelCount),
+    Impl(
+        unsigned int configuredChannelCount,
+        int configuredSemitones,
+        unsigned int configuredReferenceChannel)
+        : fft(static_cast<int>(fftOrder)),
+          channelCount(configuredChannelCount),
+          referenceChannel(configuredReferenceChannel),
           semitones(configuredSemitones),
+          targetSemitones(static_cast<double>(configuredSemitones)),
+          currentSemitones(static_cast<double>(configuredSemitones)),
           valid((channelCount == 1 || channelCount == 2) &&
+                referenceChannel < channelCount &&
                 semitones >= -12 &&
                 semitones <= 12)
     {
+        fftBuffers.assign(
+            channelCount,
+            std::vector<float>(fftSize * 2, 0.0f));
+        magnitudes.assign(
+            channelCount,
+            std::vector<float>(binCount, 0.0f));
+        phases.assign(
+            channelCount,
+            std::vector<float>(binCount, 0.0f));
+        previousReferencePhase.assign(binCount, 0.0f);
+        synthesisReferencePhase.assign(binCount, 0.0f);
     }
 
     bool processBlock(
@@ -287,7 +306,9 @@ struct FullBandPitchShifterStream::Impl
         if (!valid || finished || failed ||
             interleavedInput.size() % channelCount != 0 ||
             interleavedInput.size() >
-                inputSamples.max_size() - inputSamples.size())
+                inputSamples.max_size() - inputSamples.size() ||
+            interleavedInput.size() / channelCount >
+                std::numeric_limits<size_t>::max() - receivedFrames)
         {
             return false;
         }
@@ -302,6 +323,405 @@ struct FullBandPitchShifterStream::Impl
             inputSamples.end(),
             interleavedInput.begin(),
             interleavedInput.end());
+        receivedFrames += interleavedInput.size() / channelCount;
+
+        while (canProcessNextFrame())
+        {
+            if (!processNextFrame(output))
+            {
+                failed = true;
+                output.clear();
+                return false;
+            }
+        }
+
+        discardConsumedInput();
+        return true;
+    }
+
+    bool canProcessNextFrame() const
+    {
+        if (nextAnalysisFrame >
+            std::numeric_limits<size_t>::max() / analysisHop)
+        {
+            return false;
+        }
+        const size_t centre = nextAnalysisFrame * analysisHop;
+        return centre <= receivedFrames &&
+            fftSize / 2 <= receivedFrames - centre;
+    }
+
+    bool processNextFrame(std::vector<float>& output)
+    {
+        const size_t centre = nextAnalysisFrame * analysisHop;
+        const size_t halfFrame = fftSize / 2;
+        for (size_t channel = 0; channel < channelCount; ++channel)
+        {
+            std::vector<float>& fftBuffer = fftBuffers[channel];
+            std::fill(fftBuffer.begin(), fftBuffer.end(), 0.0f);
+            for (size_t i = 0; i < fftSize; ++i)
+            {
+                const long long inputIndex =
+                    static_cast<long long>(centre) +
+                    static_cast<long long>(i) -
+                    static_cast<long long>(halfFrame);
+                if (inputIndex < 0 ||
+                    static_cast<size_t>(inputIndex) >= receivedFrames)
+                {
+                    continue;
+                }
+
+                if (static_cast<size_t>(inputIndex) < inputBaseFrame)
+                    return false;
+                const size_t localFrame =
+                    static_cast<size_t>(inputIndex) - inputBaseFrame;
+                const size_t localSample =
+                    localFrame * channelCount + channel;
+                if (localSample >= inputSamples.size())
+                    return false;
+
+                fftBuffer[i] =
+                    inputSamples[localSample] * hannWindow(i);
+            }
+
+            fft.performRealOnlyForwardTransform(fftBuffer.data(), true);
+            for (size_t bin = 0; bin < binCount; ++bin)
+            {
+                const float real = fftBuffer[bin * 2];
+                const float imaginary = fftBuffer[bin * 2 + 1];
+                magnitudes[channel][bin] =
+                    std::hypot(real, imaginary);
+                phases[channel][bin] = std::atan2(imaginary, real);
+            }
+        }
+
+        if (dynamicParameters)
+        {
+            currentSemitones +=
+                (targetSemitones - currentSemitones) * 0.2;
+            if (std::abs(targetSemitones - currentSemitones) < 0.001)
+                currentSemitones = targetSemitones;
+        }
+        const double ratio = std::pow(2.0, currentSemitones / 12.0);
+        const float floatRatio = static_cast<float>(ratio);
+        if (!std::isfinite(ratio) ||
+            ratio < 0.5 ||
+            ratio > 2.0 ||
+            !std::isfinite(floatRatio))
+        {
+            return false;
+        }
+
+        const std::vector<float>& referencePhase = phases[referenceChannel];
+        if (nextAnalysisFrame == 0)
+        {
+            synthesisReferencePhase = referencePhase;
+            accumulatedOutputCentre = 0.0;
+        }
+        else
+        {
+            for (size_t bin = 0; bin < binCount; ++bin)
+            {
+                const float expectedAdvance =
+                    twoPi * static_cast<float>(bin * analysisHop) /
+                    static_cast<float>(fftSize);
+                const float phaseDeviation = wrapPhase(
+                    referencePhase[bin] -
+                    previousReferencePhase[bin] -
+                    expectedAdvance);
+                synthesisReferencePhase[bin] +=
+                    (expectedAdvance + phaseDeviation) * floatRatio;
+            }
+            accumulatedOutputCentre +=
+                static_cast<double>(analysisHop) * ratio;
+        }
+
+        const double outputCentreValue = dynamicParameters
+            ? accumulatedOutputCentre
+            : static_cast<double>(centre) * ratio;
+        if (!std::isfinite(outputCentreValue) ||
+            outputCentreValue >
+                static_cast<double>(
+                    std::numeric_limits<size_t>::max() -
+                    outputPadding -
+                    fftSize))
+        {
+            return false;
+        }
+        const size_t outputCentre = outputPadding +
+            static_cast<size_t>(std::llround(outputCentreValue));
+        if (outputCentre < halfFrame)
+            return false;
+        const size_t outputStart = outputCentre - halfFrame;
+        if (!accumulateFrame(outputStart))
+            return false;
+
+        previousReferencePhase = referencePhase;
+        ++nextAnalysisFrame;
+
+        const double minimumNextAdvance =
+            static_cast<double>(analysisHop) * 0.5;
+        const double conservativeNextCentre =
+            outputCentreValue + minimumNextAdvance;
+        if (!std::isfinite(conservativeNextCentre) ||
+            conservativeNextCentre >
+                static_cast<double>(
+                    std::numeric_limits<size_t>::max() -
+                    outputPadding -
+                    fftSize))
+        {
+            return false;
+        }
+        const size_t safeEnd = outputPadding +
+            static_cast<size_t>(std::llround(conservativeNextCentre)) -
+            halfFrame;
+
+        if (!emitAvailable(safeEnd, false, output))
+            return false;
+        discardConsumedInput();
+        return true;
+    }
+
+    bool accumulateFrame(size_t outputStart)
+    {
+        if (outputStart >
+                std::numeric_limits<size_t>::max() - fftSize)
+        {
+            return false;
+        }
+        const size_t outputEnd = outputStart + fftSize;
+        if (outputEnd <= outputBaseFrame)
+            return true;
+        const size_t requiredFrames = outputEnd - outputBaseFrame;
+        if (requiredFrames > stretchedWindowSum.size())
+        {
+            stretchedWindowSum.resize(requiredFrames, 0.0f);
+            if (requiredFrames >
+                std::numeric_limits<size_t>::max() / channelCount)
+            {
+                return false;
+            }
+            stretchedSamples.resize(
+                requiredFrames * channelCount,
+                0.0f);
+        }
+
+        const size_t firstFrameIndex =
+            outputStart < outputBaseFrame
+            ? outputBaseFrame - outputStart
+            : 0;
+        for (size_t channel = 0; channel < channelCount; ++channel)
+        {
+            std::vector<float>& fftBuffer = fftBuffers[channel];
+            for (size_t bin = 1; bin + 1 < binCount; ++bin)
+            {
+                const float relativePhase = wrapPhase(
+                    phases[channel][bin] -
+                    phases[referenceChannel][bin]);
+                const float outputPhase =
+                    synthesisReferencePhase[bin] + relativePhase;
+                fftBuffer[bin * 2] =
+                    magnitudes[channel][bin] * std::cos(outputPhase);
+                fftBuffer[bin * 2 + 1] =
+                    magnitudes[channel][bin] * std::sin(outputPhase);
+            }
+            fftBuffer[1] = 0.0f;
+            fftBuffer[fftSize + 1] = 0.0f;
+            fft.performRealOnlyInverseTransform(fftBuffer.data());
+
+            for (size_t i = firstFrameIndex; i < fftSize; ++i)
+            {
+                const size_t localFrame =
+                    outputStart + i - outputBaseFrame;
+                stretchedSamples[localFrame * channelCount + channel] +=
+                    fftBuffer[i] * hannWindow(i);
+            }
+        }
+
+        for (size_t i = firstFrameIndex; i < fftSize; ++i)
+        {
+            const size_t localFrame =
+                outputStart + i - outputBaseFrame;
+            const float window = hannWindow(i);
+            stretchedWindowSum[localFrame] += window * window;
+        }
+        return true;
+    }
+
+    float readStretchedSample(size_t frame, unsigned int channel) const
+    {
+        if (frame < outputBaseFrame)
+            return 0.0f;
+        const size_t localFrame = frame - outputBaseFrame;
+        if (localFrame >= stretchedWindowSum.size() ||
+            localFrame * channelCount + channel >=
+                stretchedSamples.size() ||
+            stretchedWindowSum[localFrame] <=
+                std::numeric_limits<float>::epsilon())
+        {
+            return 0.0f;
+        }
+        return stretchedSamples[localFrame * channelCount + channel] /
+            stretchedWindowSum[localFrame];
+    }
+
+    bool emitAvailable(
+        size_t safeEnd,
+        bool isFinal,
+        std::vector<float>& output)
+    {
+        size_t finalStretchLength = 0;
+        if (isFinal)
+        {
+            const double remainingFrames =
+                static_cast<double>(receivedFrames - nextOutputFrame);
+            const double finalLength = dynamicParameters
+                ? sourcePosition + remainingFrames *
+                    std::pow(2.0, currentSemitones / 12.0)
+                : static_cast<double>(receivedFrames) *
+                    std::pow(2.0, currentSemitones / 12.0);
+            if (!std::isfinite(finalLength) ||
+                finalLength < 1.0 ||
+                finalLength >
+                    static_cast<double>(
+                        std::numeric_limits<size_t>::max()))
+            {
+                return false;
+            }
+            finalStretchLength =
+                static_cast<size_t>(std::ceil(finalLength));
+        }
+
+        while (nextOutputFrame < receivedFrames)
+        {
+            const double leftValue = sourcePosition;
+            if (!std::isfinite(leftValue) || leftValue < 0.0 ||
+                leftValue >
+                    static_cast<double>(
+                        std::numeric_limits<size_t>::max() - 1))
+            {
+                return false;
+            }
+            const size_t leftIndex =
+                static_cast<size_t>(std::floor(leftValue));
+            const size_t rightIndex = isFinal
+                ? std::min(leftIndex + 1, finalStretchLength - 1)
+                : leftIndex + 1;
+            if (!isFinal &&
+                (safeEnd < outputPadding ||
+                 outputPadding + rightIndex >= safeEnd))
+            {
+                break;
+            }
+
+            const size_t inputFrameOffset =
+                nextOutputFrame - inputBaseFrame;
+            if (inputFrameOffset >= receivedFrames - inputBaseFrame)
+                return false;
+            const float interpolation = static_cast<float>(
+                leftValue - static_cast<double>(leftIndex));
+            const float wetMix = static_cast<float>(std::min(
+                1.0,
+                std::abs(currentSemitones) / 0.25));
+            for (unsigned int channel = 0;
+                 channel < channelCount;
+                 ++channel)
+            {
+                const float drySample =
+                    inputSamples[inputFrameOffset * channelCount + channel];
+                const float left =
+                    readStretchedSample(outputPadding + leftIndex, channel);
+                const float right =
+                    readStretchedSample(outputPadding + rightIndex, channel);
+                const float wetSample =
+                    left + (right - left) * interpolation;
+                output.push_back(
+                    drySample + (wetSample - drySample) * wetMix);
+            }
+
+            ++nextOutputFrame;
+            sourcePosition +=
+                std::pow(2.0, currentSemitones / 12.0);
+        }
+
+        discardOutput();
+        return true;
+    }
+
+    void discardConsumedInput()
+    {
+        const size_t nextCentre =
+            nextAnalysisFrame <=
+                    std::numeric_limits<size_t>::max() / analysisHop
+            ? nextAnalysisFrame * analysisHop
+            : receivedFrames;
+        const size_t firstNeededForAnalysis =
+            nextCentre > fftSize / 2
+            ? nextCentre - fftSize / 2
+            : 0;
+        const size_t firstNeeded =
+            std::min(firstNeededForAnalysis, nextOutputFrame);
+        if (firstNeeded <= inputBaseFrame)
+            return;
+
+        const size_t discardFrames = firstNeeded - inputBaseFrame;
+        const size_t discardSamples = discardFrames * channelCount;
+        inputSamples.erase(
+            inputSamples.begin(),
+            inputSamples.begin() +
+                static_cast<std::ptrdiff_t>(discardSamples));
+        inputBaseFrame = firstNeeded;
+    }
+
+    void discardOutput()
+    {
+        if (sourcePosition < 0.0 ||
+            sourcePosition >
+                static_cast<double>(
+                    std::numeric_limits<size_t>::max() - outputPadding))
+        {
+            return;
+        }
+        const size_t firstNeeded =
+            outputPadding + static_cast<size_t>(std::floor(sourcePosition));
+        if (firstNeeded <= outputBaseFrame)
+            return;
+
+        const size_t discardFrames = std::min(
+            firstNeeded - outputBaseFrame,
+            stretchedWindowSum.size());
+        const size_t discardSamples = discardFrames * channelCount;
+        stretchedSamples.erase(
+            stretchedSamples.begin(),
+            stretchedSamples.begin() +
+                static_cast<std::ptrdiff_t>(discardSamples));
+        stretchedWindowSum.erase(
+            stretchedWindowSum.begin(),
+            stretchedWindowSum.begin() +
+                static_cast<std::ptrdiff_t>(discardFrames));
+        outputBaseFrame += discardFrames;
+    }
+
+    bool setSemitones(int updatedSemitones)
+    {
+        if (!valid || finished || failed ||
+            updatedSemitones < -12 ||
+            updatedSemitones > 12)
+        {
+            return false;
+        }
+
+        targetSemitones = static_cast<double>(updatedSemitones);
+        if (nextAnalysisFrame == 0)
+        {
+            currentSemitones = targetSemitones;
+            semitones = updatedSemitones;
+        }
+        else if (updatedSemitones != semitones)
+        {
+            dynamicParameters = true;
+            semitones = updatedSemitones;
+        }
         return true;
     }
 
@@ -311,36 +731,172 @@ struct FullBandPitchShifterStream::Impl
         if (!valid || finished || failed)
             return false;
 
-        finished = true;
-        if (inputSamples.empty())
-            return true;
-
-        output = FullBandPitchShifter::processInterleaved(
-            inputSamples,
-            channelCount,
-            semitones);
-        if (output.size() != inputSamples.size())
+        if (receivedFrames == 0)
         {
-            output.clear();
+            finished = true;
+            return true;
+        }
+
+        const size_t targetFrame =
+            receivedFrames / analysisHop +
+            (receivedFrames % analysisHop == 0 ? 0 : 1);
+        while (nextAnalysisFrame <= targetFrame)
+        {
+            if (!processPaddedFrame())
+            {
+                failed = true;
+                output.clear();
+                return false;
+            }
+        }
+
+        const size_t framesToEmit =
+            receivedFrames - nextOutputFrame;
+        if (framesToEmit >
+                std::numeric_limits<size_t>::max() / channelCount ||
+            !emitAvailable(
+                std::numeric_limits<size_t>::max(),
+                true,
+                output) ||
+            output.size() != framesToEmit * channelCount)
+        {
             failed = true;
+            output.clear();
             return false;
         }
 
+        finished = true;
+        inputSamples.clear();
+        stretchedSamples.clear();
+        stretchedWindowSum.clear();
         return true;
     }
 
+    bool processPaddedFrame()
+    {
+        const size_t centre = nextAnalysisFrame * analysisHop;
+        const size_t halfFrame = fftSize / 2;
+        for (size_t channel = 0; channel < channelCount; ++channel)
+        {
+            std::vector<float>& fftBuffer = fftBuffers[channel];
+            std::fill(fftBuffer.begin(), fftBuffer.end(), 0.0f);
+            for (size_t i = 0; i < fftSize; ++i)
+            {
+                const long long inputIndex =
+                    static_cast<long long>(centre) +
+                    static_cast<long long>(i) -
+                    static_cast<long long>(halfFrame);
+                if (inputIndex < 0 ||
+                    static_cast<size_t>(inputIndex) >= receivedFrames)
+                    continue;
+                if (static_cast<size_t>(inputIndex) < inputBaseFrame)
+                    return false;
+
+                const size_t localFrame =
+                    static_cast<size_t>(inputIndex) - inputBaseFrame;
+                const size_t localSample =
+                    localFrame * channelCount + channel;
+                if (localSample >= inputSamples.size())
+                    return false;
+                fftBuffer[i] =
+                    inputSamples[localSample] * hannWindow(i);
+            }
+            fft.performRealOnlyForwardTransform(fftBuffer.data(), true);
+            for (size_t bin = 0; bin < binCount; ++bin)
+            {
+                const float real = fftBuffer[bin * 2];
+                const float imaginary = fftBuffer[bin * 2 + 1];
+                magnitudes[channel][bin] =
+                    std::hypot(real, imaginary);
+                phases[channel][bin] = std::atan2(imaginary, real);
+            }
+        }
+
+        if (dynamicParameters)
+        {
+            currentSemitones +=
+                (targetSemitones - currentSemitones) * 0.2;
+            if (std::abs(targetSemitones - currentSemitones) < 0.001)
+                currentSemitones = targetSemitones;
+        }
+        const double ratio = std::pow(2.0, currentSemitones / 12.0);
+        const float floatRatio = static_cast<float>(ratio);
+        const std::vector<float>& referencePhase = phases[referenceChannel];
+        if (nextAnalysisFrame == 0)
+        {
+            synthesisReferencePhase = referencePhase;
+            accumulatedOutputCentre = 0.0;
+        }
+        else
+        {
+            for (size_t bin = 0; bin < binCount; ++bin)
+            {
+                const float expectedAdvance =
+                    twoPi * static_cast<float>(bin * analysisHop) /
+                    static_cast<float>(fftSize);
+                const float phaseDeviation = wrapPhase(
+                    referencePhase[bin] -
+                    previousReferencePhase[bin] -
+                    expectedAdvance);
+                synthesisReferencePhase[bin] +=
+                    (expectedAdvance + phaseDeviation) * floatRatio;
+            }
+            accumulatedOutputCentre +=
+                static_cast<double>(analysisHop) * ratio;
+        }
+
+        const double outputCentreValue = dynamicParameters
+            ? accumulatedOutputCentre
+            : static_cast<double>(centre) * ratio;
+        if (!std::isfinite(outputCentreValue))
+            return false;
+        const size_t outputCentre = outputPadding +
+            static_cast<size_t>(std::llround(outputCentreValue));
+        if (outputCentre < halfFrame ||
+            !accumulateFrame(outputCentre - halfFrame))
+        {
+            return false;
+        }
+        previousReferencePhase = referencePhase;
+        ++nextAnalysisFrame;
+        return true;
+    }
+
+    juce::dsp::FFT fft;
     unsigned int channelCount;
+    unsigned int referenceChannel;
     int semitones;
+    double targetSemitones;
+    double currentSemitones;
     bool valid;
     bool finished = false;
     bool failed = false;
+    bool dynamicParameters = false;
     std::vector<float> inputSamples;
+    size_t inputBaseFrame = 0;
+    size_t receivedFrames = 0;
+    size_t nextAnalysisFrame = 0;
+    size_t nextOutputFrame = 0;
+    double sourcePosition = 0.0;
+    double accumulatedOutputCentre = 0.0;
+    std::vector<std::vector<float>> fftBuffers;
+    std::vector<std::vector<float>> magnitudes;
+    std::vector<std::vector<float>> phases;
+    std::vector<float> previousReferencePhase;
+    std::vector<float> synthesisReferencePhase;
+    std::vector<float> stretchedSamples;
+    std::vector<float> stretchedWindowSum;
+    size_t outputBaseFrame = 0;
 };
 
 FullBandPitchShifterStream::FullBandPitchShifterStream(
     unsigned int channelCount,
-    int semitones)
-    : impl(std::make_unique<Impl>(channelCount, semitones))
+    int semitones,
+    unsigned int referenceChannel)
+    : impl(std::make_unique<Impl>(
+          channelCount,
+          semitones,
+          referenceChannel))
 {
 }
 
@@ -363,6 +919,11 @@ bool FullBandPitchShifterStream::processBlock(
 {
     return impl != nullptr &&
         impl->processBlock(interleavedInput, output);
+}
+
+bool FullBandPitchShifterStream::setSemitones(int semitones)
+{
+    return impl != nullptr && impl->setSemitones(semitones);
 }
 
 bool FullBandPitchShifterStream::finish(std::vector<float>& output)

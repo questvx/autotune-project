@@ -102,6 +102,12 @@ public:
     bool processBlock(
         const std::vector<float>& interleavedInput,
         AutoPitchCorrectionResult& output);
+    bool setParameters(
+        const Scale& scale,
+        float retuneSpeed,
+        float flexTune,
+        float naturalVibrato,
+        float humanize);
     bool finish(AutoPitchCorrectionResult& output);
 
 private:

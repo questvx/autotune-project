@@ -17,7 +17,8 @@ class FullBandPitchShifterStream
 public:
     FullBandPitchShifterStream(
         unsigned int channelCount,
-        int semitones);
+        int semitones,
+        unsigned int referenceChannel = 0);
     ~FullBandPitchShifterStream();
 
     FullBandPitchShifterStream(const FullBandPitchShifterStream&) = delete;
@@ -31,6 +32,7 @@ public:
     bool processBlock(
         const std::vector<float>& interleavedInput,
         std::vector<float>& output);
+    bool setSemitones(int semitones);
     bool finish(std::vector<float>& output);
 
 private:

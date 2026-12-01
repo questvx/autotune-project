@@ -61,6 +61,7 @@ float phaseCorrelationAtShift(
     const std::vector<float>& frame,
     const std::vector<float>& accumulatedSamples,
     const std::vector<float>& windowSum,
+    size_t accumulatedBaseFrame,
     size_t frameStart,
     int maxShift,
     int shift)
@@ -74,8 +75,13 @@ float phaseCorrelationAtShift(
          ++i)
     {
         const size_t outputIndex = frameStart + i;
-        if (outputIndex >= accumulatedSamples.size() ||
-            windowSum[outputIndex] <=
+        if (outputIndex < accumulatedBaseFrame)
+            continue;
+        const size_t localOutputIndex =
+            outputIndex - accumulatedBaseFrame;
+        if (localOutputIndex >= accumulatedSamples.size() ||
+            localOutputIndex >= windowSum.size() ||
+            windowSum[localOutputIndex] <=
                 std::numeric_limits<float>::epsilon())
         {
             continue;
@@ -87,7 +93,8 @@ float phaseCorrelationAtShift(
             static_cast<long long>(frame.size()));
         const double frameSample = frame[frameIndex];
         const double accumulatedSample =
-            accumulatedSamples[outputIndex] / windowSum[outputIndex];
+            accumulatedSamples[localOutputIndex] /
+            windowSum[localOutputIndex];
         crossProduct += frameSample * accumulatedSample;
         frameEnergy += frameSample * frameSample;
         accumulatedEnergy += accumulatedSample * accumulatedSample;
@@ -104,6 +111,7 @@ PhaseAlignmentResult findPhaseAlignment(
     const std::vector<float>& frame,
     const std::vector<float>& accumulatedSamples,
     const std::vector<float>& windowSum,
+    size_t accumulatedBaseFrame,
     size_t frameStart,
     float targetFrequency,
     float sampleRate)
@@ -132,6 +140,7 @@ PhaseAlignmentResult findPhaseAlignment(
             frame,
             accumulatedSamples,
             windowSum,
+            accumulatedBaseFrame,
             frameStart,
             maxShift,
             shift);
@@ -375,6 +384,39 @@ struct AutoPitchCorrectorStream::Impl
             nextFrameStart += hopSize;
         }
 
+        discardConsumedInput();
+        return true;
+    }
+
+    bool setParameters(
+        const Scale& updatedScale,
+        float updatedRetuneSpeed,
+        float updatedFlexTune,
+        float updatedNaturalVibrato,
+        float updatedHumanize)
+    {
+        if (!valid || finished || failed ||
+            !std::isfinite(updatedRetuneSpeed) ||
+            updatedRetuneSpeed <= 0.0f ||
+            updatedRetuneSpeed > 1.0f ||
+            !std::isfinite(updatedFlexTune) ||
+            updatedFlexTune < 0.0f ||
+            updatedFlexTune > 1.0f ||
+            !std::isfinite(updatedNaturalVibrato) ||
+            updatedNaturalVibrato < 0.0f ||
+            updatedNaturalVibrato > 1.0f ||
+            !std::isfinite(updatedHumanize) ||
+            updatedHumanize < 0.0f ||
+            updatedHumanize > 1.0f)
+        {
+            return false;
+        }
+
+        scale = updatedScale;
+        retuneSpeed = updatedRetuneSpeed;
+        flexTune = updatedFlexTune;
+        naturalVibrato = updatedNaturalVibrato;
+        humanize = updatedHumanize;
         return true;
     }
 
@@ -437,6 +479,10 @@ struct AutoPitchCorrectorStream::Impl
             return false;
         }
 
+        inputSamples.clear();
+        overlapSamples.clear();
+        referenceOverlapSamples.clear();
+        overlapWindowSum.clear();
         finished = true;
         return true;
     }
@@ -453,11 +499,15 @@ struct AutoPitchCorrectorStream::Impl
             const size_t inputFrame = start + i;
             if (inputFrame >= receivedFrames)
                 break;
+            if (inputFrame < inputBaseFrame)
+                return {};
 
             for (size_t channel = 0; channel < channelCount; ++channel)
             {
                 frame.channels[channel][i] =
-                    inputSamples[inputFrame * channelCount + channel];
+                    inputSamples[
+                        (inputFrame - inputBaseFrame) * channelCount +
+                        channel];
             }
         }
 
@@ -643,16 +693,24 @@ struct AutoPitchCorrectorStream::Impl
         }
 
         const size_t outputEnd = frame.start + frameSize;
-        if (outputEnd > overlapWindowSum.size())
+        if (outputEnd < overlapBaseFrame)
+            return false;
+        const size_t requiredOverlapFrames =
+            outputEnd - overlapBaseFrame;
+        if (requiredOverlapFrames > overlapWindowSum.size())
         {
-            overlapWindowSum.resize(outputEnd, 0.0f);
-            referenceOverlapSamples.resize(outputEnd, 0.0f);
-            if (outputEnd >
+            overlapWindowSum.resize(requiredOverlapFrames, 0.0f);
+            referenceOverlapSamples.resize(
+                requiredOverlapFrames,
+                0.0f);
+            if (requiredOverlapFrames >
                 std::numeric_limits<size_t>::max() / channelCount)
             {
                 return false;
             }
-            overlapSamples.resize(outputEnd * channelCount, 0.0f);
+            overlapSamples.resize(
+                requiredOverlapFrames * channelCount,
+                0.0f);
         }
 
         PhaseAlignmentResult phaseAlignment =
@@ -661,6 +719,7 @@ struct AutoPitchCorrectorStream::Impl
                 correctedFrames[referenceChannel],
                 referenceOverlapSamples,
                 overlapWindowSum,
+                overlapBaseFrame,
                 frame.start,
                 tracked.targetFrequency,
                 sampleRate)
@@ -719,6 +778,7 @@ struct AutoPitchCorrectorStream::Impl
                     correctedFrames[referenceChannel],
                     referenceOverlapSamples,
                     overlapWindowSum,
+                    overlapBaseFrame,
                     frame.start,
                     phaseAlignment.searchLimitSamples,
                     phaseAlignment.shiftSamples);
@@ -759,17 +819,20 @@ struct AutoPitchCorrectorStream::Impl
         for (size_t i = 0; i < frameSize; ++i)
         {
             const size_t outputIndex = frame.start + i;
+            const size_t localOutputIndex =
+                outputIndex - overlapBaseFrame;
             const size_t shiftedIndex = static_cast<size_t>(
                 (static_cast<long long>(i) +
                  phaseAlignment.shiftSamples + frameLength) %
                 frameLength);
             const float window = PSOLAGrain::hannWindow(i, frameSize);
-            referenceOverlapSamples[outputIndex] +=
+            referenceOverlapSamples[localOutputIndex] +=
                 correctedFrames[referenceChannel][shiftedIndex] * window;
-            overlapWindowSum[outputIndex] += window;
+            overlapWindowSum[localOutputIndex] += window;
             for (size_t channel = 0; channel < channelCount; ++channel)
             {
-                overlapSamples[outputIndex * channelCount + channel] +=
+                overlapSamples[
+                    localOutputIndex * channelCount + channel] +=
                     correctedFrames[channel][shiftedIndex] * window;
             }
         }
@@ -798,8 +861,11 @@ struct AutoPitchCorrectorStream::Impl
         output.samples.reserve(availableFrames * channelCount);
         for (size_t frame = emittedFrames; frame < readyEnd; ++frame)
         {
-            if (frame >= overlapWindowSum.size() ||
-                overlapWindowSum[frame] <=
+            if (frame < overlapBaseFrame)
+                return false;
+            const size_t localFrame = frame - overlapBaseFrame;
+            if (localFrame >= overlapWindowSum.size() ||
+                overlapWindowSum[localFrame] <=
                     std::numeric_limits<float>::epsilon())
             {
                 return false;
@@ -807,12 +873,51 @@ struct AutoPitchCorrectorStream::Impl
             for (size_t channel = 0; channel < channelCount; ++channel)
             {
                 output.samples.push_back(
-                    overlapSamples[frame * channelCount + channel] /
-                    overlapWindowSum[frame]);
+                    overlapSamples[localFrame * channelCount + channel] /
+                    overlapWindowSum[localFrame]);
             }
         }
         emittedFrames = readyEnd;
+        discardEmittedOverlap();
         return true;
+    }
+
+    void discardConsumedInput()
+    {
+        const size_t newBaseFrame =
+            std::min(nextFrameStart, receivedFrames);
+        if (newBaseFrame <= inputBaseFrame)
+            return;
+
+        const size_t discardFrames = newBaseFrame - inputBaseFrame;
+        const size_t discardSamples = discardFrames * channelCount;
+        inputSamples.erase(
+            inputSamples.begin(),
+            inputSamples.begin() +
+                static_cast<std::ptrdiff_t>(discardSamples));
+        inputBaseFrame = newBaseFrame;
+    }
+
+    void discardEmittedOverlap()
+    {
+        if (emittedFrames <= overlapBaseFrame)
+            return;
+
+        const size_t discardFrames = emittedFrames - overlapBaseFrame;
+        const size_t discardSamples = discardFrames * channelCount;
+        overlapSamples.erase(
+            overlapSamples.begin(),
+            overlapSamples.begin() +
+                static_cast<std::ptrdiff_t>(discardSamples));
+        referenceOverlapSamples.erase(
+            referenceOverlapSamples.begin(),
+            referenceOverlapSamples.begin() +
+                static_cast<std::ptrdiff_t>(discardFrames));
+        overlapWindowSum.erase(
+            overlapWindowSum.begin(),
+            overlapWindowSum.begin() +
+                static_cast<std::ptrdiff_t>(discardFrames));
+        overlapBaseFrame = emittedFrames;
     }
 
     unsigned int channelCount;
@@ -836,12 +941,14 @@ struct AutoPitchCorrectorStream::Impl
     PitchFrameStabilizerState stabilizer;
     RetuneSpeed correctionSmoother;
     std::vector<float> inputSamples;
+    size_t inputBaseFrame = 0;
     size_t receivedFrames = 0;
     size_t nextFrameStart = 0;
     size_t emittedFrames = 0;
     std::vector<float> overlapSamples;
     std::vector<float> referenceOverlapSamples;
     std::vector<float> overlapWindowSum;
+    size_t overlapBaseFrame = 0;
     PendingFrame pendingFrame;
     bool hasPendingFrame = false;
     TrackedPitchFrame previousRawTrack;
@@ -906,6 +1013,22 @@ bool AutoPitchCorrectorStream::processBlock(
 {
     return impl != nullptr &&
         impl->processBlock(interleavedInput, output);
+}
+
+bool AutoPitchCorrectorStream::setParameters(
+    const Scale& scale,
+    float retuneSpeed,
+    float flexTune,
+    float naturalVibrato,
+    float humanize)
+{
+    return impl != nullptr &&
+        impl->setParameters(
+            scale,
+            retuneSpeed,
+            flexTune,
+            naturalVibrato,
+            humanize);
 }
 
 bool AutoPitchCorrectorStream::finish(
@@ -1241,6 +1364,7 @@ AutoPitchCorrectionResult AutoPitchCorrector::process(
                 correctedFrame,
                 result.samples,
                 windowSum,
+                0,
                 frameStart,
                 tracked.targetFrequency,
                 sampleRate)
@@ -1292,6 +1416,7 @@ AutoPitchCorrectionResult AutoPitchCorrector::process(
                     correctedFrame,
                     result.samples,
                     windowSum,
+                    0,
                     frameStart,
                     phaseAlignment.searchLimitSamples,
                     phaseAlignment.shiftSamples);

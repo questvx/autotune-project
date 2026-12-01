@@ -72,23 +72,29 @@ bool checkStreamingTranspose(
         const std::vector<float> block(
             input.begin() + static_cast<std::ptrdiff_t>(begin),
             input.begin() + static_cast<std::ptrdiff_t>(end));
-        if (!processor.processBlock(block, blockOutput) ||
-            !blockOutput.empty())
+        if (!processor.processBlock(block, blockOutput))
         {
-            std::cout << label << ": FAIL, input block was rejected or "
-                         "rendered before finish\n";
+            std::cout << label << ": FAIL, input block was rejected\n";
             return false;
         }
+        actual.insert(
+            actual.end(),
+            blockOutput.begin(),
+            blockOutput.end());
 
         inputFrame += blockFrames;
         ++blockIndex;
     }
 
-    if (!processor.finish(actual))
+    if (!processor.finish(blockOutput))
     {
         std::cout << label << ": FAIL, finish rejected stream\n";
         return false;
     }
+    actual.insert(
+        actual.end(),
+        blockOutput.begin(),
+        blockOutput.end());
 
     float maximumSampleError = 0.0f;
     if (actual.size() == expected.size())
