@@ -18,31 +18,66 @@
 namespace
 {
 constexpr float minimumEffectiveCorrectionCents = 5.0f;
-constexpr float maximumFlexTuneDeadZoneCents = 30.0f;
-constexpr float maximumFlexTuneTransitionCents = 30.0f;
 constexpr float humanizeStartSeconds = 0.25f;
 constexpr float humanizeFullEffectSeconds = 1.0f;
-constexpr float maximumHumanizeSpeedReduction = 0.9f;
+constexpr float maximumHumanizeSpeedReduction = 0.95f;
 
-float applyFlexTune(float correctionCents, float flexTune)
+float getHumanizeProgress(
+    size_t noteFrameCount,
+    size_t hopSize,
+    float sampleRate)
+{
+    const float noteDurationSeconds =
+        static_cast<float>(noteFrameCount) *
+        static_cast<float>(hopSize) / sampleRate;
+    const float linearProgress = std::max(
+        0.0f,
+        std::min(
+            1.0f,
+            (noteDurationSeconds - humanizeStartSeconds) /
+                (humanizeFullEffectSeconds - humanizeStartSeconds)));
+    return linearProgress * linearProgress *
+        (3.0f - 2.0f * linearProgress);
+}
+
+float applyFlexTune(
+    float correctionCents,
+    float flexTune,
+    int targetMidi,
+    bool inputPitchAboveTarget,
+    const Scale& scale)
 {
     if (flexTune <= 0.0f)
         return correctionCents;
 
-    const float deadZoneCents =
-        maximumFlexTuneDeadZoneCents * flexTune;
-    const float transitionCents =
-        maximumFlexTuneTransitionCents * flexTune;
+    if (flexTune >= 1.0f)
+        return 0.0f;
+
+    const int direction = inputPitchAboveTarget ? 1 : -1;
+    int adjacentMidi = targetMidi + direction;
+    while (std::abs(adjacentMidi - targetMidi) < 12 &&
+           !scale.isNoteAllowed(adjacentMidi))
+    {
+        adjacentMidi += direction;
+    }
+
+    if (!scale.isNoteAllowed(adjacentMidi))
+        return correctionCents;
+
+    const float correctionBoundaryCents =
+        static_cast<float>(std::abs(adjacentMidi - targetMidi)) * 50.0f;
+    const float deadZoneCents = correctionBoundaryCents * flexTune;
     const float correctionMagnitude = std::abs(correctionCents);
 
     if (correctionMagnitude <= deadZoneCents)
         return 0.0f;
 
-    if (correctionMagnitude >= deadZoneCents + transitionCents)
+    if (correctionMagnitude >= correctionBoundaryCents)
         return correctionCents;
 
     const float transitionPosition =
-        (correctionMagnitude - deadZoneCents) / transitionCents;
+        (correctionMagnitude - deadZoneCents) /
+        (correctionBoundaryCents - deadZoneCents);
     const float correctionWeight =
         transitionPosition * transitionPosition *
         (3.0f - 2.0f * transitionPosition);
@@ -592,16 +627,10 @@ struct AutoPitchCorrectorStream::Impl
                 humanizeNoteFrames = 0;
             }
 
-            const float noteDurationSeconds =
-                static_cast<float>(humanizeNoteFrames) *
-                static_cast<float>(hopSize) / sampleRate;
-            humanizeProgress = std::max(
-                0.0f,
-                std::min(
-                    1.0f,
-                    (noteDurationSeconds - humanizeStartSeconds) /
-                        (humanizeFullEffectSeconds -
-                         humanizeStartSeconds)));
+            humanizeProgress = getHumanizeProgress(
+                humanizeNoteFrames,
+                hopSize,
+                sampleRate);
             ++humanizeNoteFrames;
         }
         else
@@ -646,10 +675,17 @@ struct AutoPitchCorrectorStream::Impl
         const float humanizedRetuneSpeed = retuneSpeed *
             (1.0f - maximumHumanizeSpeedReduction *
                 humanize * humanizeProgress);
-        const float smoothedCorrection =
-            correctionSmoother.process(
-                applyFlexTune(vibratoAwareCorrection, flexTune),
-                humanizedRetuneSpeed);
+        const float flexTunedCorrection = applyFlexTune(
+            vibratoAwareCorrection,
+            flexTune,
+            tracked.targetNote.midi,
+            tracked.frequency > tracked.targetFrequency,
+            scale);
+        const float smoothedCorrection = flexTune >= 1.0f
+            ? correctionSmoother.process(0.0f, 1.0f)
+            : correctionSmoother.process(
+                  flexTunedCorrection,
+                  humanizedRetuneSpeed);
         diagnostics.smoothedCorrectionCents = smoothedCorrection;
 
         const float ratio = std::pow(
@@ -1257,16 +1293,10 @@ AutoPitchCorrectionResult AutoPitchCorrector::process(
                 humanizeNoteFrames = 0;
             }
 
-            const float noteDurationSeconds =
-                static_cast<float>(humanizeNoteFrames) *
-                static_cast<float>(hopSize) / sampleRate;
-            humanizeProgress = std::max(
-                0.0f,
-                std::min(
-                    1.0f,
-                    (noteDurationSeconds - humanizeStartSeconds) /
-                        (humanizeFullEffectSeconds -
-                         humanizeStartSeconds)));
+            humanizeProgress = getHumanizeProgress(
+                humanizeNoteFrames,
+                hopSize,
+                sampleRate);
             ++humanizeNoteFrames;
         }
         else
@@ -1311,10 +1341,17 @@ AutoPitchCorrectionResult AutoPitchCorrector::process(
         const float humanizedRetuneSpeed = retuneSpeed *
             (1.0f - maximumHumanizeSpeedReduction *
                 humanize * humanizeProgress);
-        const float smoothedCorrection =
-            correctionSmoother.process(
-                applyFlexTune(vibratoAwareCorrection, flexTune),
-                humanizedRetuneSpeed);
+        const float flexTunedCorrection = applyFlexTune(
+            vibratoAwareCorrection,
+            flexTune,
+            tracked.targetNote.midi,
+            tracked.frequency > tracked.targetFrequency,
+            scale);
+        const float smoothedCorrection = flexTune >= 1.0f
+            ? correctionSmoother.process(0.0f, 1.0f)
+            : correctionSmoother.process(
+                  flexTunedCorrection,
+                  humanizedRetuneSpeed);
         diagnostics.smoothedCorrectionCents = smoothedCorrection;
 
         const float ratio = std::pow(
