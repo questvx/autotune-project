@@ -32,6 +32,8 @@ AutoTunePluginProcessor::AutoTunePluginProcessor()
         parameters.getRawParameterValue(AutoTuneParameterIDs::humanize);
     transposeParameter =
         parameters.getRawParameterValue(AutoTuneParameterIDs::transpose);
+    processingModeParameter =
+        parameters.getRawParameterValue(AutoTuneParameterIDs::processingMode);
     jassert(
         rootNoteParameter != nullptr &&
         scaleTypeParameter != nullptr &&
@@ -39,7 +41,14 @@ AutoTunePluginProcessor::AutoTunePluginProcessor()
         flexTuneParameter != nullptr &&
         naturalVibratoParameter != nullptr &&
         humanizeParameter != nullptr &&
-        transposeParameter != nullptr);
+        transposeParameter != nullptr &&
+        processingModeParameter != nullptr);
+    startTimer(20);
+}
+
+AutoTunePluginProcessor::~AutoTunePluginProcessor()
+{
+    stopTimer();
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout
@@ -92,6 +101,11 @@ AutoTunePluginProcessor::createParameterLayout()
         12,
         0,
         juce::AudioParameterIntAttributes().withLabel("st")));
+    layout.add(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID{AutoTuneParameterIDs::processingMode, 1},
+        "Processing Mode",
+        juce::StringArray{"Quality", "Low Latency"},
+        0));
 
     return layout;
 }
@@ -111,7 +125,10 @@ void AutoTunePluginProcessor::prepareToPlay(
         static_cast<unsigned int>(getTotalNumInputChannels()),
         samplesPerBlock,
         settings);
-    setLatencySamples(prepared ? dsp.getLatencySamples() : 0);
+    const int latency = prepared ? dsp.getLatencySamples() : 0;
+    setLatencySamples(latency);
+    lastReportedLatencySamples.store(latency, std::memory_order_release);
+    dsp.acknowledgeLatencyChange(latency);
     if (!prepared)
         juce::Logger::writeToLog("AutoTune VST could not prepare its DSP.");
 }
@@ -159,7 +176,24 @@ RealtimePluginDspSettings AutoTunePluginProcessor::readDspSettings() const noexc
         naturalVibratoParameter->load(std::memory_order_relaxed),
         humanizeParameter->load(std::memory_order_relaxed),
         static_cast<int>(
-            transposeParameter->load(std::memory_order_relaxed))};
+            transposeParameter->load(std::memory_order_relaxed)),
+        processingModeParameter->load(std::memory_order_relaxed) >= 0.5f};
+}
+
+void AutoTunePluginProcessor::timerCallback()
+{
+    const int latency = dsp.getLatencySamples();
+    const int lastReported =
+        lastReportedLatencySamples.load(std::memory_order_acquire);
+    if (latency != lastReported)
+    {
+        setLatencySamples(latency);
+        lastReportedLatencySamples.store(
+            latency,
+            std::memory_order_release);
+    }
+
+    dsp.acknowledgeLatencyChange(latency);
 }
 
 bool AutoTunePluginProcessor::hasEditor() const

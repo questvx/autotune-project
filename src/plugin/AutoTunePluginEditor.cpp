@@ -61,7 +61,7 @@ AutoTunePluginEditor::AutoTunePluginEditor(
         mutedTextColour);
     configureLabel(
         statusLabel,
-        "DSP active on worker thread; latency is reported to the host.",
+        "Mode and zero/non-zero transpose changes can briefly mute audio.",
         juce::Justification::centred);
     statusLabel.setColour(
         juce::Label::textColourId,
@@ -71,6 +71,7 @@ AutoTunePluginEditor::AutoTunePluginEditor(
 
     configureLabel(rootNoteLabel, "Root note");
     configureLabel(scaleTypeLabel, "Scale");
+    configureLabel(processingModeLabel, "Mode");
     configureLabel(retuneSpeedLabel, "Retune Speed", juce::Justification::centred);
     configureLabel(flexTuneLabel, "Flex Tune", juce::Justification::centred);
     configureLabel(
@@ -90,6 +91,13 @@ AutoTunePluginEditor::AutoTunePluginEditor(
     scaleTypeBox.addItemList(
         juce::StringArray{"Major", "Minor"},
         1);
+    configureComboBox(processingModeBox);
+    processingModeBox.addItemList(
+        juce::StringArray{"Quality", "Low Latency"},
+        1);
+    processingModeBox.setTooltip(
+        "Mode changes and zero/non-zero transpose changes briefly mute audio "
+        "while the host updates latency.");
 
     configureSlider(
         retuneSpeedSlider,
@@ -141,6 +149,11 @@ AutoTunePluginEditor::AutoTunePluginEditor(
             processor.parameters,
             AutoTuneParameterIDs::scaleType,
             scaleTypeBox);
+    processingModeAttachment =
+        std::make_unique<ComboBoxAttachment>(
+            processor.parameters,
+            AutoTuneParameterIDs::processingMode,
+            processingModeBox);
     retuneSpeedAttachment =
         std::make_unique<SliderAttachment>(
             processor.parameters,
@@ -261,12 +274,16 @@ void AutoTunePluginEditor::resized()
     area.removeFromTop(10);
 
     auto keyPanel = area.removeFromTop(62).reduced(14, 7);
-    auto rootColumn = keyPanel.removeFromLeft(keyPanel.getWidth() / 2);
-    auto scaleColumn = keyPanel;
+    const int keyColumnWidth = keyPanel.getWidth() / 3;
+    auto rootColumn = keyPanel.removeFromLeft(keyColumnWidth);
+    auto scaleColumn = keyPanel.removeFromLeft(keyColumnWidth);
+    auto modeColumn = keyPanel;
     rootNoteLabel.setBounds(rootColumn.removeFromTop(18));
     rootNoteBox.setBounds(rootColumn.removeFromTop(30));
     scaleTypeLabel.setBounds(scaleColumn.removeFromTop(18));
     scaleTypeBox.setBounds(scaleColumn.removeFromTop(30));
+    processingModeLabel.setBounds(modeColumn.removeFromTop(18));
+    processingModeBox.setBounds(modeColumn.removeFromTop(30));
 
     area.removeFromTop(10);
     auto knobPanel = area.removeFromTop(188).reduced(8, 6);

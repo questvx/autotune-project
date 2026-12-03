@@ -21,6 +21,7 @@ struct RealtimePluginDspSettings
     float naturalVibratoPercent = 30.0f;
     float humanizePercent = 20.0f;
     int transposeSemitones = 0;
+    bool lowLatencyMode = false;
 
     bool operator==(const RealtimePluginDspSettings&) const = default;
 };
@@ -42,6 +43,7 @@ public:
     void release() noexcept;
     void setParameters(
         const RealtimePluginDspSettings& settings) noexcept;
+    void acknowledgeLatencyChange(int latencySamples) noexcept;
     void processBlock(
         float* const* channels,
         unsigned int outputChannelCount,
@@ -49,20 +51,38 @@ public:
 
     int getLatencySamples() const noexcept;
     uint64_t getUnderrunFrames() const noexcept;
+    uint64_t getSkippedInputFrames() const noexcept;
     bool hasFailed() const noexcept;
 
 private:
     RealtimePluginDspSettings loadParameters() const noexcept;
     void runWorker() noexcept;
     void failWorker(const char* message) noexcept;
+    bool configureStreams(
+        const RealtimePluginDspSettings& settings);
     bool enqueueOutput(
         const std::vector<float>& interleavedSamples) noexcept;
 
     static constexpr size_t queueCapacityFrames = 32768;
     static constexpr size_t workerBlockFrames = 256;
-    static constexpr size_t reportedLatencyFrames = 5120;
-    static constexpr size_t correctionFrameSize = 2048;
-    static constexpr size_t correctionHopSize = 512;
+    static constexpr size_t lowLatencyMaxInputBacklogFrames =
+        workerBlockFrames * 2;
+    static constexpr size_t inputDiscontinuityFadeFrames = 64;
+    static constexpr size_t qualityLatencyFrames = 5120;
+    static constexpr size_t lowLatencyFrames = 2688;
+    static constexpr size_t lowLatencyBypassFrames = 1664;
+    static constexpr size_t qualityCorrectionFrameSize = 2048;
+    static constexpr size_t qualityCorrectionHopSize = 512;
+    static constexpr size_t lowLatencyCorrectionFrameSize = 1024;
+    static constexpr size_t lowLatencyCorrectionHopSize = 256;
+    static constexpr size_t qualityFftOrder = 11;
+    static constexpr size_t lowLatencyFftOrder = 10;
+
+    static bool shouldBypassTransposer(
+        const RealtimePluginDspSettings& settings) noexcept;
+    static size_t latencyFramesForMode(
+        bool lowLatencyMode,
+        bool transposerBypassed) noexcept;
 
     BoundedAudioFrameQueue inputQueue;
     BoundedAudioFrameQueue outputQueue;
@@ -78,13 +98,19 @@ private:
     size_t inputScratchFrames = 0;
     size_t remainingInitialSilence = 0;
     unsigned int channelCount = 0;
-    int latencySamples = 0;
+    float sampleRate = 0.0f;
+    std::atomic<int> latencySamples{0};
+    std::atomic<int> acknowledgedLatencySamples{0};
+    std::atomic<bool> appliedLowLatencyMode{false};
+    std::atomic<bool> appliedTransposerBypassed{false};
+    std::atomic<bool> modeTransitionRequested{false};
     bool prepared = false;
 
     std::atomic<bool> stopRequested{true};
     std::atomic<bool> workerFailed{false};
     std::atomic<bool> inputOverrunDetected{false};
     std::atomic<uint64_t> underrunFrames{0};
+    std::atomic<uint64_t> skippedInputFrames{0};
 
     std::atomic<uint64_t> settingsVersion{0};
     std::atomic<int> rootNote{0};
@@ -94,4 +120,6 @@ private:
     std::atomic<float> naturalVibratoPercent{30.0f};
     std::atomic<float> humanizePercent{20.0f};
     std::atomic<int> transposeSemitones{0};
+    std::atomic<bool> lowLatencyMode{false};
+    std::atomic<bool> transposerBypassRequested{false};
 };

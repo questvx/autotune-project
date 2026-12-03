@@ -39,6 +39,7 @@ private:
     juce::Label statusLabel;
     juce::Label rootNoteLabel;
     juce::Label scaleTypeLabel;
+    juce::Label processingModeLabel;
     juce::Label retuneSpeedLabel;
     juce::Label flexTuneLabel;
     juce::Label naturalVibratoLabel;
@@ -47,6 +48,7 @@ private:
 
     juce::ComboBox rootNoteBox;
     juce::ComboBox scaleTypeBox;
+    juce::ComboBox processingModeBox;
     juce::Slider retuneSpeedSlider;
     juce::Slider flexTuneSlider;
     juce::Slider naturalVibratoSlider;
@@ -55,6 +57,7 @@ private:
 
     std::unique_ptr<ComboBoxAttachment> rootNoteAttachment;
     std::unique_ptr<ComboBoxAttachment> scaleTypeAttachment;
+    std::unique_ptr<ComboBoxAttachment> processingModeAttachment;
     std::unique_ptr<SliderAttachment> retuneSpeedAttachment;
     std::unique_ptr<SliderAttachment> flexTuneAttachment;
     std::unique_ptr<SliderAttachment> naturalVibratoAttachment;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <memory>
 #include <vector>
 
@@ -18,7 +19,8 @@ public:
     FullBandPitchShifterStream(
         unsigned int channelCount,
         int semitones,
-        unsigned int referenceChannel = 0);
+        unsigned int referenceChannel = 0,
+        size_t configuredFftOrder = 11);
     ~FullBandPitchShifterStream();
 
     FullBandPitchShifterStream(const FullBandPitchShifterStream&) = delete;

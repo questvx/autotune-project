@@ -13,13 +13,16 @@ inline constexpr char flexTune[] = "flexTune";
 inline constexpr char naturalVibrato[] = "naturalVibrato";
 inline constexpr char humanize[] = "humanize";
 inline constexpr char transpose[] = "transpose";
+inline constexpr char processingMode[] = "processingMode";
 }
 
-class AutoTunePluginProcessor final : public juce::AudioProcessor
+class AutoTunePluginProcessor final
+    : public juce::AudioProcessor,
+      private juce::Timer
 {
 public:
     AutoTunePluginProcessor();
-    ~AutoTunePluginProcessor() override = default;
+    ~AutoTunePluginProcessor() override;
 
     juce::AudioProcessorValueTreeState parameters;
 
@@ -57,8 +60,11 @@ private:
     std::atomic<float>* naturalVibratoParameter = nullptr;
     std::atomic<float>* humanizeParameter = nullptr;
     std::atomic<float>* transposeParameter = nullptr;
+    std::atomic<float>* processingModeParameter = nullptr;
+    std::atomic<int> lastReportedLatencySamples{0};
 
     RealtimePluginDspSettings readDspSettings() const noexcept;
+    void timerCallback() override;
 
     static juce::AudioProcessorValueTreeState::ParameterLayout
         createParameterLayout();

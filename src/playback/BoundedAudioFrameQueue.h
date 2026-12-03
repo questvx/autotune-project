@@ -22,6 +22,7 @@ public:
         float* const* destinationChannels,
         size_t destinationChannelCount,
         size_t frameCapacity) noexcept;
+    size_t discardOldest(size_t frameCount) noexcept;
 
     bool isValid() const noexcept;
     size_t availableFrames() const noexcept;

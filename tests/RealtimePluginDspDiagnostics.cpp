@@ -93,9 +93,11 @@ bool runWorkerPipelineCheck()
         ? std::sqrt(differenceEnergy / static_cast<double>(differenceCount))
         : 0.0;
     const uint64_t underruns = dsp.getUnderrunFrames();
+    const uint64_t skippedInputFrames = dsp.getSkippedInputFrames();
     const bool passed =
         !dsp.hasFailed() &&
         underruns == 0 &&
+        skippedInputFrames == 0 &&
         differenceRms > 0.01;
     if (!passed)
     {
@@ -103,7 +105,142 @@ bool runWorkerPipelineCheck()
                   << (dsp.hasFailed() ? "failed" : "running")
                   << ", latency=" << latencySamples
                   << ", underrun frames=" << underruns
+                  << ", skipped input frames=" << skippedInputFrames
                   << ", aligned output difference RMS=" << differenceRms
+                  << '\n';
+    }
+    return passed;
+}
+
+bool runDynamicModeSwitchCheck()
+{
+    RealtimePluginDsp dsp;
+    RealtimePluginDspSettings settings;
+    settings.rootNote = 9;
+    settings.scaleType = ScaleType::Major;
+    settings.retuneSpeedPercent = 100.0f;
+    settings.flexTunePercent = 0.0f;
+    settings.naturalVibratoPercent = 0.0f;
+    settings.humanizePercent = 0.0f;
+
+    if (!dsp.prepare(sampleRate, 1, static_cast<int>(blockFrames), settings))
+    {
+        std::cerr << "The realtime plugin DSP could not prepare for mode switching.\n";
+        return false;
+    }
+
+    constexpr size_t lowLatencySwitchBlock = 100;
+    constexpr size_t transposerEnableBlock = 300;
+    constexpr size_t transposerDisableBlock = 400;
+    constexpr size_t qualitySwitchBlock = 500;
+    constexpr size_t totalBlocks = 800;
+    const int qualityLatency = dsp.getLatencySamples();
+    int observedLatency = qualityLatency;
+    bool sawLowLatency = false;
+    bool sawTransposerLatency = false;
+    bool sawBypassRestored = false;
+    bool sawQualityAfterLowLatency = false;
+    uint64_t underrunsBeforeTransposerEnable = 0;
+    uint64_t underrunsBeforeTransposerDisable = 0;
+    uint64_t underrunsAtQualitySwitch = 0;
+    std::vector<float> block(blockFrames);
+    auto nextDeadline = std::chrono::steady_clock::now();
+    const auto blockDuration = std::chrono::duration<double>(
+        static_cast<double>(blockFrames) / sampleRate);
+
+    if (qualityLatency <= 0)
+    {
+        std::cerr << "The quality mode did not report a latency.\n";
+        return false;
+    }
+
+    for (size_t blockIndex = 0; blockIndex < totalBlocks; ++blockIndex)
+    {
+        if (blockIndex == lowLatencySwitchBlock)
+            settings.lowLatencyMode = true;
+        else if (blockIndex == transposerEnableBlock)
+        {
+            settings.transposeSemitones = 3;
+            underrunsBeforeTransposerEnable = dsp.getUnderrunFrames();
+        }
+        else if (blockIndex == transposerDisableBlock)
+        {
+            settings.transposeSemitones = 0;
+            underrunsBeforeTransposerDisable = dsp.getUnderrunFrames();
+        }
+        else if (blockIndex == qualitySwitchBlock)
+        {
+            settings.lowLatencyMode = false;
+            underrunsAtQualitySwitch = dsp.getUnderrunFrames();
+        }
+
+        for (size_t frame = 0; frame < blockFrames; ++frame)
+        {
+            const size_t absoluteFrame = blockIndex * blockFrames + frame;
+            block[frame] = 0.5f * std::sin(
+                2.0 * 3.14159265358979323846 *
+                440.0 * static_cast<double>(absoluteFrame) / sampleRate);
+        }
+
+        dsp.setParameters(settings);
+        float* channels[] = {block.data()};
+        dsp.processBlock(channels, 1, blockFrames);
+
+        const int currentLatency = dsp.getLatencySamples();
+        if (currentLatency != observedLatency)
+        {
+            observedLatency = currentLatency;
+            if (currentLatency == 1664 &&
+                blockIndex >= lowLatencySwitchBlock &&
+                blockIndex < transposerEnableBlock)
+                sawLowLatency = true;
+            else if (currentLatency == 2688 &&
+                     blockIndex >= transposerEnableBlock &&
+                     blockIndex < transposerDisableBlock)
+                sawTransposerLatency = true;
+            else if (currentLatency == 1664 &&
+                     sawTransposerLatency &&
+                     blockIndex >= transposerDisableBlock &&
+                     blockIndex < qualitySwitchBlock)
+                sawBypassRestored = true;
+            else if (currentLatency == qualityLatency &&
+                     sawBypassRestored &&
+                     blockIndex >= qualitySwitchBlock)
+                sawQualityAfterLowLatency = true;
+            dsp.acknowledgeLatencyChange(currentLatency);
+        }
+
+        nextDeadline += std::chrono::duration_cast<
+            std::chrono::steady_clock::duration>(blockDuration);
+        std::this_thread::sleep_until(nextDeadline);
+    }
+
+    const bool passed =
+        sawLowLatency &&
+        sawTransposerLatency &&
+        sawBypassRestored &&
+        sawQualityAfterLowLatency &&
+        !dsp.hasFailed() &&
+        dsp.getUnderrunFrames() == 0;
+    if (!passed)
+    {
+        std::cerr << "Realtime plugin mode switch check failed: low latency="
+                  << (sawLowLatency ? "observed" : "missing")
+                  << ", transposer latency="
+                  << (sawTransposerLatency ? "observed" : "missing")
+                  << ", transposer bypass restore="
+                  << (sawBypassRestored ? "observed" : "missing")
+                  << ", quality restore="
+                  << (sawQualityAfterLowLatency ? "observed" : "missing")
+                  << ", worker=" << (dsp.hasFailed() ? "failed" : "running")
+                  << ", underrun frames=" << dsp.getUnderrunFrames()
+                  << ", underruns before quality switch="
+                  << underrunsAtQualitySwitch
+                  << ", before transposer enable="
+                  << underrunsBeforeTransposerEnable
+                  << ", before transposer disable="
+                  << underrunsBeforeTransposerDisable
+                  << ", final latency=" << dsp.getLatencySamples()
                   << '\n';
     }
     return passed;
@@ -114,7 +251,9 @@ int main()
 {
     if (!runWorkerPipelineCheck())
         return 1;
+    if (!runDynamicModeSwitchCheck())
+        return 1;
 
-    std::cout << "Realtime plugin DSP pipeline passed.\n";
+    std::cout << "Realtime plugin DSP pipeline and mode switching passed.\n";
     return 0;
 }
