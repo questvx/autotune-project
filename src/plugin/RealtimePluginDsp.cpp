@@ -78,8 +78,14 @@ bool RealtimePluginDsp::prepare(
         modeTransitionRequested.store(false, std::memory_order_relaxed);
         underrunFrames.store(0, std::memory_order_relaxed);
         skippedInputFrames.store(0, std::memory_order_relaxed);
+        skippedOutputFrames.store(0, std::memory_order_relaxed);
         inputOverrunDetected.store(false, std::memory_order_relaxed);
         workerFailed.store(false, std::memory_order_relaxed);
+        lastOutputSamples[0] = 0.0f;
+        lastOutputSamples[1] = 0.0f;
+        outputFadeStartSamples[0] = 0.0f;
+        outputFadeStartSamples[1] = 0.0f;
+        outputFadeRemaining = 0;
         stopRequested.store(false, std::memory_order_release);
         prepared = true;
         worker = std::thread([this] { runWorker(); });
@@ -119,6 +125,12 @@ void RealtimePluginDsp::release() noexcept
     appliedLowLatencyMode.store(false, std::memory_order_relaxed);
     appliedTransposerBypassed.store(false, std::memory_order_relaxed);
     modeTransitionRequested.store(false, std::memory_order_relaxed);
+    skippedOutputFrames.store(0, std::memory_order_relaxed);
+    lastOutputSamples[0] = 0.0f;
+    lastOutputSamples[1] = 0.0f;
+    outputFadeStartSamples[0] = 0.0f;
+    outputFadeStartSamples[1] = 0.0f;
+    outputFadeRemaining = 0;
 }
 
 void RealtimePluginDsp::setParameters(
@@ -210,7 +222,9 @@ void RealtimePluginDsp::processBlock(
         {
             if (channels[channel] != nullptr)
                 std::fill_n(channels[channel], frameCount, 0.0f);
+            lastOutputSamples[channel] = 0.0f;
         }
+        outputFadeRemaining = 0;
 
         const int currentLatency =
             latencySamples.load(std::memory_order_acquire);
@@ -256,7 +270,9 @@ void RealtimePluginDsp::processBlock(
             {
                 if (channels[channel] != nullptr)
                     std::fill_n(channels[channel], frameCount, 0.0f);
+                lastOutputSamples[channel] = 0.0f;
             }
+            outputFadeRemaining = 0;
             return;
         }
         frameOffset += framesToWrite;
@@ -268,11 +284,38 @@ void RealtimePluginDsp::processBlock(
     {
         if (channels[channel] != nullptr)
             std::fill_n(channels[channel], silenceFrames, 0.0f);
+        lastOutputSamples[channel] = 0.0f;
     }
+    if (silenceFrames > 0)
+        outputFadeRemaining = 0;
     remainingInitialSilence -= silenceFrames;
 
     if (silenceFrames == frameCount)
         return;
+
+    if (appliedLowLatencyMode.load(std::memory_order_acquire))
+    {
+        const size_t maximumQueuedOutputFrames =
+            static_cast<size_t>(
+                latencySamples.load(std::memory_order_acquire)) +
+            lowLatencyMaxOutputBacklogFrames;
+        const size_t discardedFrames =
+            outputQueue.discardOldestUntil(maximumQueuedOutputFrames);
+        if (discardedFrames > 0)
+        {
+            skippedOutputFrames.fetch_add(
+                discardedFrames,
+                std::memory_order_relaxed);
+            for (unsigned int channel = 0;
+                 channel < channelCount;
+                 ++channel)
+            {
+                outputFadeStartSamples[channel] =
+                    lastOutputSamples[channel];
+            }
+            outputFadeRemaining = outputDiscontinuityFadeFrames;
+        }
+    }
 
     float* outputChannels[2] = {nullptr, nullptr};
     for (unsigned int channel = 0; channel < channelCount; ++channel)
@@ -286,6 +329,48 @@ void RealtimePluginDsp::processBlock(
         outputChannels,
         channelCount,
         requestedFrames);
+    for (size_t frame = 0; frame < framesRead; ++frame)
+    {
+        if (outputFadeRemaining > 0)
+        {
+            const float blend =
+                static_cast<float>(
+                    outputDiscontinuityFadeFrames -
+                    outputFadeRemaining + 1) /
+                static_cast<float>(outputDiscontinuityFadeFrames);
+            for (unsigned int channel = 0;
+                 channel < channelCount;
+                 ++channel)
+            {
+                if (channels[channel] != nullptr)
+                {
+                    float& sample =
+                        channels[channel][silenceFrames + frame];
+                    sample = outputFadeStartSamples[channel] *
+                            (1.0f - blend) +
+                        sample * blend;
+                    lastOutputSamples[channel] = sample;
+                }
+                else
+                {
+                    lastOutputSamples[channel] = 0.0f;
+                }
+            }
+            --outputFadeRemaining;
+        }
+        else
+        {
+            for (unsigned int channel = 0;
+                 channel < channelCount;
+                 ++channel)
+            {
+                lastOutputSamples[channel] =
+                    channels[channel] == nullptr
+                    ? 0.0f
+                    : channels[channel][silenceFrames + frame];
+            }
+        }
+    }
     for (unsigned int channel = 0; channel < channelCount; ++channel)
     {
         if (channels[channel] != nullptr && framesRead < requestedFrames)
@@ -294,6 +379,11 @@ void RealtimePluginDsp::processBlock(
                 channels[channel] + silenceFrames + framesRead,
                 requestedFrames - framesRead,
                 0.0f);
+        }
+        if (framesRead < requestedFrames)
+        {
+            lastOutputSamples[channel] = 0.0f;
+            outputFadeRemaining = 0;
         }
     }
     if (framesRead < requestedFrames)
@@ -317,6 +407,16 @@ uint64_t RealtimePluginDsp::getUnderrunFrames() const noexcept
 uint64_t RealtimePluginDsp::getSkippedInputFrames() const noexcept
 {
     return skippedInputFrames.load(std::memory_order_relaxed);
+}
+
+uint64_t RealtimePluginDsp::getSkippedOutputFrames() const noexcept
+{
+    return skippedOutputFrames.load(std::memory_order_relaxed);
+}
+
+size_t RealtimePluginDsp::getQueuedOutputFrames() const noexcept
+{
+    return outputQueue.availableFrames();
 }
 
 bool RealtimePluginDsp::hasFailed() const noexcept

@@ -122,6 +122,22 @@ size_t BoundedAudioFrameQueue::discardOldest(size_t frameCount) noexcept
     return framesToDiscard;
 }
 
+size_t BoundedAudioFrameQueue::discardOldestUntil(
+    size_t maximumQueuedFrames) noexcept
+{
+    const size_t currentRead = readFrame.load(std::memory_order_relaxed);
+    const size_t currentWrite = writeFrame.load(std::memory_order_acquire);
+    const size_t queuedFrames =
+        std::min(currentWrite - currentRead, capacity);
+    const size_t framesToDiscard = queuedFrames > maximumQueuedFrames
+        ? queuedFrames - maximumQueuedFrames
+        : 0;
+    readFrame.store(
+        currentRead + framesToDiscard,
+        std::memory_order_release);
+    return framesToDiscard;
+}
+
 bool BoundedAudioFrameQueue::isValid() const noexcept
 {
     return capacity > 0 &&

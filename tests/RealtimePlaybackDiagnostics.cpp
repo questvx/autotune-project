@@ -66,6 +66,16 @@ bool checkQueue()
     }
 
     queue.reset();
+    if (queue.write(stereoInput, 3, 2) != 3 ||
+        queue.discardOldestUntil(1) != 2 ||
+        queue.availableFrames() != 1 ||
+        queue.read(stereoOutput, 2, 1) != 1 ||
+        left[0] != 3.0f || right[0] != 30.0f)
+    {
+        return false;
+    }
+
+    queue.reset();
     const float monoInput[]{-0.5f, 0.25f};
     float monoOutput[2]{};
     float* monoChannels[]{monoOutput};

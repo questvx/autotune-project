@@ -245,6 +245,71 @@ bool runDynamicModeSwitchCheck()
     }
     return passed;
 }
+
+bool runLowLatencyOutputQueueBoundCheck()
+{
+    RealtimePluginDsp dsp;
+    RealtimePluginDspSettings settings;
+    settings.lowLatencyMode = true;
+    settings.transposeSemitones = 0;
+    if (!dsp.prepare(sampleRate, 1, static_cast<int>(blockFrames), settings))
+    {
+        std::cerr << "The realtime plugin DSP could not prepare for queue test.\n";
+        return false;
+    }
+
+    constexpr size_t totalBlocks = 3000;
+    const size_t maximumExpectedQueuedFrames =
+        static_cast<size_t>(dsp.getLatencySamples()) + 1024;
+    std::vector<float> block(blockFrames);
+    auto nextDeadline = std::chrono::steady_clock::now();
+    const auto blockDuration = std::chrono::duration<double>(
+        static_cast<double>(blockFrames) / sampleRate);
+    size_t maximumQueuedFrames = 0;
+
+    for (size_t blockIndex = 0; blockIndex < totalBlocks; ++blockIndex)
+    {
+        for (size_t frame = 0; frame < blockFrames; ++frame)
+        {
+            const size_t absoluteFrame =
+                blockIndex * blockFrames + frame;
+            block[frame] = 0.5f * std::sin(
+                2.0 * 3.14159265358979323846 *
+                440.0 * static_cast<double>(absoluteFrame) / sampleRate);
+        }
+
+        float* channels[] = {block.data()};
+        dsp.processBlock(channels, 1, blockFrames);
+        maximumQueuedFrames = std::max(
+            maximumQueuedFrames,
+            dsp.getQueuedOutputFrames());
+        nextDeadline += std::chrono::duration_cast<
+            std::chrono::steady_clock::duration>(blockDuration);
+        std::this_thread::sleep_until(nextDeadline);
+    }
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    maximumQueuedFrames = std::max(
+        maximumQueuedFrames,
+        dsp.getQueuedOutputFrames());
+    const uint64_t skippedOutputFrames = dsp.getSkippedOutputFrames();
+    const bool passed =
+        !dsp.hasFailed() &&
+        maximumQueuedFrames <= maximumExpectedQueuedFrames;
+    std::cout << "Low Latency output queue: maximum "
+              << maximumQueuedFrames << " frames, bound "
+              << maximumExpectedQueuedFrames
+              << ", skipped output frames=" << skippedOutputFrames << '\n';
+    if (!passed)
+    {
+        std::cerr << "Low Latency output queue bound failed: worker="
+                  << (dsp.hasFailed() ? "failed" : "running")
+                  << ", maximum queued output=" << maximumQueuedFrames
+                  << ", skipped output frames=" << skippedOutputFrames
+                  << '\n';
+    }
+    return passed;
+}
 }
 
 int main()
@@ -252,6 +317,8 @@ int main()
     if (!runWorkerPipelineCheck())
         return 1;
     if (!runDynamicModeSwitchCheck())
+        return 1;
+    if (!runLowLatencyOutputQueueBoundCheck())
         return 1;
 
     std::cout << "Realtime plugin DSP pipeline and mode switching passed.\n";
