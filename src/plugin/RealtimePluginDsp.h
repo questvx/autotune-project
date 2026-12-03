@@ -52,6 +52,8 @@ public:
     int getLatencySamples() const noexcept;
     uint64_t getUnderrunFrames() const noexcept;
     uint64_t getSkippedInputFrames() const noexcept;
+    uint64_t getSkippedOutputFrames() const noexcept;
+    size_t getQueuedOutputFrames() const noexcept;
     bool hasFailed() const noexcept;
 
 private:
@@ -67,7 +69,10 @@ private:
     static constexpr size_t workerBlockFrames = 256;
     static constexpr size_t lowLatencyMaxInputBacklogFrames =
         workerBlockFrames * 2;
+    static constexpr size_t lowLatencyMaxOutputBacklogFrames =
+        workerBlockFrames * 2;
     static constexpr size_t inputDiscontinuityFadeFrames = 64;
+    static constexpr size_t outputDiscontinuityFadeFrames = 64;
     static constexpr size_t qualityLatencyFrames = 5120;
     static constexpr size_t lowLatencyFrames = 2688;
     static constexpr size_t lowLatencyBypassFrames = 1664;
@@ -111,6 +116,11 @@ private:
     std::atomic<bool> inputOverrunDetected{false};
     std::atomic<uint64_t> underrunFrames{0};
     std::atomic<uint64_t> skippedInputFrames{0};
+    std::atomic<uint64_t> skippedOutputFrames{0};
+
+    float lastOutputSamples[2]{};
+    float outputFadeStartSamples[2]{};
+    size_t outputFadeRemaining = 0;
 
     std::atomic<uint64_t> settingsVersion{0};
     std::atomic<int> rootNote{0};
