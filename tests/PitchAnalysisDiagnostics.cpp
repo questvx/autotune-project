@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <filesystem>
 #include <iostream>
 #include <limits>
@@ -2086,15 +2087,15 @@ bool compareF0AcrossRenders(
 
 bool checkFlexTuneSoftZone()
 {
-    constexpr float targetFrequency = 261.6256f;
-    constexpr float smallDeviationCents = 10.0f;
-    constexpr float transitionDeviationCents = 40.0f;
-    constexpr float largeDeviationCents = 80.0f;
+    constexpr float c4Frequency = 261.6256f;
+    constexpr float e4Frequency = 329.6276f;
     constexpr size_t sampleCount =
         static_cast<size_t>(expectedSampleRate);
     const Scale cMajor(60, ScaleType::Major);
 
-    auto renderTone = [&](float deviationCents, float flexTune)
+    auto renderTone = [&](float targetFrequency,
+                          float deviationCents,
+                          float flexTune)
     {
         const float inputFrequency = targetFrequency *
             std::pow(2.0f, deviationCents / 1200.0f);
@@ -2120,16 +2121,16 @@ bool checkFlexTuneSoftZone()
             flexTune);
     };
 
-    const AutoPitchCorrectionResult smallWithoutFlex =
-        renderTone(smallDeviationCents, 0.0f);
-    const AutoPitchCorrectionResult smallWithFlex =
-        renderTone(smallDeviationCents, 1.0f);
-    const AutoPitchCorrectionResult transitionWithFlex =
-        renderTone(transitionDeviationCents, 1.0f);
-    const AutoPitchCorrectionResult largeWithoutFlex =
-        renderTone(largeDeviationCents, 0.0f);
-    const AutoPitchCorrectionResult largeWithFlex =
-        renderTone(largeDeviationCents, 1.0f);
+    const AutoPitchCorrectionResult c4WithoutFlex =
+        renderTone(c4Frequency, 10.0f, 0.0f);
+    const AutoPitchCorrectionResult c4InsideHalfTolerance =
+        renderTone(c4Frequency, 40.0f, 0.5f);
+    const AutoPitchCorrectionResult c4InTransition =
+        renderTone(c4Frequency, 75.0f, 0.5f);
+    const AutoPitchCorrectionResult e4InNarrowerTransition =
+        renderTone(e4Frequency, 40.0f, 0.5f);
+    const AutoPitchCorrectionResult fullBypass =
+        renderTone(c4Frequency, 80.0f, 1.0f);
     const size_t steadyFrameIndex =
         static_cast<size_t>(expectedSampleRate * 0.5f / 512.0f);
 
@@ -2140,51 +2141,77 @@ bool checkFlexTuneSoftZone()
             result.frameDiagnostics.size() > steadyFrameIndex &&
             result.frameDiagnostics[steadyFrameIndex].voiced;
     };
-    if (!hasSteadyVoicedFrame(smallWithoutFlex) ||
-        !hasSteadyVoicedFrame(smallWithFlex) ||
-        !hasSteadyVoicedFrame(transitionWithFlex) ||
-        !hasSteadyVoicedFrame(largeWithoutFlex) ||
-        !hasSteadyVoicedFrame(largeWithFlex))
+    if (!hasSteadyVoicedFrame(c4WithoutFlex) ||
+        !hasSteadyVoicedFrame(c4InsideHalfTolerance) ||
+        !hasSteadyVoicedFrame(c4InTransition) ||
+        !hasSteadyVoicedFrame(e4InNarrowerTransition) ||
+        !hasSteadyVoicedFrame(fullBypass))
     {
         std::cout << "Flex Tune soft zone: FAIL, invalid voiced output\n";
         return false;
     }
 
-    const float smallCorrectionWithoutFlex =
-        smallWithoutFlex.frameDiagnostics[steadyFrameIndex]
+    const float normalCorrection =
+        c4WithoutFlex.frameDiagnostics[steadyFrameIndex]
             .smoothedCorrectionCents;
-    const float smallCorrectionWithFlex =
-        smallWithFlex.frameDiagnostics[steadyFrameIndex]
+    const float correctionInsideHalfTolerance =
+        c4InsideHalfTolerance.frameDiagnostics[steadyFrameIndex]
             .smoothedCorrectionCents;
-    const float transitionCorrection =
-        transitionWithFlex.frameDiagnostics[steadyFrameIndex]
+    const float correctionInTransition =
+        c4InTransition.frameDiagnostics[steadyFrameIndex]
             .smoothedCorrectionCents;
-    const float largeCorrectionWithoutFlex =
-        largeWithoutFlex.frameDiagnostics[steadyFrameIndex]
+    const float correctionInNarrowerTransition =
+        e4InNarrowerTransition.frameDiagnostics[steadyFrameIndex]
             .smoothedCorrectionCents;
-    const float largeCorrectionWithFlex =
-        largeWithFlex.frameDiagnostics[steadyFrameIndex]
+    const PitchCorrectionFrameDiagnostics& bypassDiagnostics =
+        fullBypass.frameDiagnostics[steadyFrameIndex];
+    const double bypassDifferenceRms = [&]
+    {
+        double differenceEnergy = 0.0;
+        for (size_t i = expectedSampleRate / 4;
+             i < expectedSampleRate * 3 / 4;
+             ++i)
+        {
+            const double difference =
+                static_cast<double>(fullBypass.samples[i]) -
+                static_cast<double>(
+                    0.5f * std::sin(
+                        2.0f * pi *
+                        c4Frequency *
+                        std::pow(2.0f, 80.0f / 1200.0f) *
+                        static_cast<float>(i) / expectedSampleRate));
+            differenceEnergy += difference * difference;
+        }
+        return std::sqrt(
+            differenceEnergy /
+            static_cast<double>(expectedSampleRate / 2));
+    }();
+    const float unflexedTransitionCorrection =
+        renderTone(c4Frequency, 75.0f, 0.0f)
+            .frameDiagnostics[steadyFrameIndex]
             .smoothedCorrectionCents;
 
     const bool passed =
-        std::abs(smallCorrectionWithoutFlex) > 5.0f &&
-        std::abs(smallCorrectionWithFlex) < 1.0f &&
-        std::abs(transitionCorrection) > 0.0f &&
-        std::abs(transitionCorrection) <
-            transitionDeviationCents * 0.75f &&
-        std::abs(largeCorrectionWithoutFlex) > 60.0f &&
-        std::abs(
-            largeCorrectionWithFlex - largeCorrectionWithoutFlex) <
-            0.1f;
-    std::cout << "Flex Tune soft zone: small correction "
-              << smallCorrectionWithoutFlex << " -> "
-              << smallCorrectionWithFlex
-              << " cents, transition correction "
-              << transitionCorrection
-              << " cents, large correction "
-              << largeCorrectionWithoutFlex << " -> "
-              << largeCorrectionWithFlex
-              << " cents, "
+        std::abs(normalCorrection) > 5.0f &&
+        std::abs(correctionInsideHalfTolerance) < 1.0f &&
+        std::abs(correctionInTransition) > 1.0f &&
+        std::abs(correctionInTransition) <
+            std::abs(unflexedTransitionCorrection) &&
+        std::abs(correctionInNarrowerTransition) > 1.0f &&
+        std::abs(correctionInNarrowerTransition) <
+            std::abs(unflexedTransitionCorrection) &&
+        !bypassDiagnostics.pitchShiftApplied &&
+        std::abs(bypassDiagnostics.smoothedCorrectionCents) < 0.1f &&
+        std::abs(bypassDiagnostics.pitchRatio - 1.0f) < 1.0e-6f &&
+        bypassDifferenceRms < 0.01;
+    std::cout << "Flex Tune: normal correction "
+              << normalCorrection << " cents, half-tolerance correction "
+              << correctionInsideHalfTolerance
+              << " cents, transition corrections "
+              << correctionInTransition << " and "
+              << correctionInNarrowerTransition
+              << " cents, full-bypass RMS " << bypassDifferenceRms
+              << ", "
               << (passed ? "PASS" : "FAIL") << '\n';
     return passed;
 }
@@ -2337,6 +2364,7 @@ bool checkHumanizeSustainedPitchResponse()
     constexpr float pitchVariationCents = 20.0f;
     constexpr float pitchVariationRateHz = 1.0f;
     constexpr float durationSeconds = 3.0f;
+    constexpr float shortNoteDurationSeconds = 0.2f;
     const size_t sampleCount = static_cast<size_t>(
         expectedSampleRate * durationSeconds);
     const size_t firstMeasuredFrame =
@@ -2359,10 +2387,11 @@ bool checkHumanizeSustainedPitchResponse()
         phase += 2.0 * pi * inputFrequency / expectedSampleRate;
     }
 
-    const auto render = [&](float humanize)
+    const auto renderInput = [&](const std::vector<float>& source,
+                                 float humanize)
     {
         return AutoPitchCorrector::process(
-            input,
+            source,
             expectedSampleRate,
             cMajor,
             2048,
@@ -2378,24 +2407,64 @@ bool checkHumanizeSustainedPitchResponse()
     };
 
     const AutoPitchCorrectionResult defaultRender =
-        AutoPitchCorrector::process(
-            input,
-            expectedSampleRate,
-            cMajor,
-            2048,
-            512,
-            50.0f,
-            1000.0f,
-            1.0f);
-    const AutoPitchCorrectionResult zeroHumanizeRender = render(0.0f);
-    const AutoPitchCorrectionResult humanizedRender = render(1.0f);
+        renderInput(input, 0.0f);
+    const AutoPitchCorrectionResult zeroHumanizeRender =
+        renderInput(input, 0.0f);
+    const AutoPitchCorrectionResult humanizedRender =
+        renderInput(input, 1.0f);
     if (defaultRender.samples != zeroHumanizeRender.samples ||
-        humanizedRender.frameDiagnostics.size() <= lastMeasuredFrame)
+        humanizedRender.frameDiagnostics.size() <= lastMeasuredFrame ||
+        !std::equal(
+            zeroHumanizeRender.samples.begin(),
+            zeroHumanizeRender.samples.begin() +
+                static_cast<std::ptrdiff_t>(
+                    expectedSampleRate * shortNoteDurationSeconds),
+            humanizedRender.samples.begin()))
     {
-        std::cout << "Humanize: zero-percent compatibility or output "
-                     "validation FAIL\n";
+        std::cout << "Humanize: zero-percent compatibility, short-note "
+                     "behavior, or output validation FAIL\n";
         return false;
     }
+
+    std::vector<float> sustainedPitchStep(sampleCount);
+    double stepPhase = 0.0;
+    for (size_t i = 0; i < sustainedPitchStep.size(); ++i)
+    {
+        const float time = static_cast<float>(i) / expectedSampleRate;
+        const float frequency = time < 1.5f
+            ? targetFrequency
+            : targetFrequency * std::pow(2.0f, 20.0f / 1200.0f);
+        sustainedPitchStep[i] =
+            0.5f * static_cast<float>(std::sin(stepPhase));
+        stepPhase += 2.0 * pi * frequency / expectedSampleRate;
+    }
+
+    const AutoPitchCorrectionResult fastStepRender =
+        renderInput(sustainedPitchStep, 0.0f);
+    const AutoPitchCorrectionResult humanizedStepRender =
+        renderInput(sustainedPitchStep, 1.0f);
+    const size_t earlyStepFrame =
+        static_cast<size_t>(expectedSampleRate * 1.65f / 512.0f);
+    const size_t settledStepFrame =
+        static_cast<size_t>(expectedSampleRate * 2.8f / 512.0f);
+    if (fastStepRender.frameDiagnostics.size() <= settledStepFrame ||
+        humanizedStepRender.frameDiagnostics.size() <= settledStepFrame)
+    {
+        std::cout << "Humanize: sustained pitch-step output validation FAIL\n";
+        return false;
+    }
+    const float fastEarlyCorrection =
+        fastStepRender.frameDiagnostics[earlyStepFrame]
+            .smoothedCorrectionCents;
+    const float humanizedEarlyCorrection =
+        humanizedStepRender.frameDiagnostics[earlyStepFrame]
+            .smoothedCorrectionCents;
+    const float fastSettledCorrection =
+        fastStepRender.frameDiagnostics[settledStepFrame]
+            .smoothedCorrectionCents;
+    const float humanizedSettledCorrection =
+        humanizedStepRender.frameDiagnostics[settledStepFrame]
+            .smoothedCorrectionCents;
 
     auto measureOutputVariation = [&](const AutoPitchCorrectionResult& result)
     {
@@ -2448,10 +2517,19 @@ bool checkHumanizeSustainedPitchResponse()
     const bool passed =
         humanizedRender.samples.size() == input.size() &&
         regularVariation > 0.0 &&
-        humanizedVariation > regularVariation * 1.15 + 1.0;
+        humanizedVariation > regularVariation * 1.15 + 1.0 &&
+        std::abs(
+            humanizedEarlyCorrection - fastEarlyCorrection) > 3.0f &&
+        std::abs(
+            humanizedSettledCorrection - fastSettledCorrection) < 1.5f;
     std::cout << "Humanize: sustained output pitch variation "
               << regularVariation << " -> " << humanizedVariation
-              << " cents, "
+              << " cents; early correction "
+              << fastEarlyCorrection << " -> "
+              << humanizedEarlyCorrection
+              << " cents, settled correction "
+              << fastSettledCorrection << " -> "
+              << humanizedSettledCorrection << " cents, "
               << (passed ? "PASS" : "FAIL") << '\n';
     return passed;
 }
