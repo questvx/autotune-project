@@ -94,10 +94,22 @@ bool runWorkerPipelineCheck()
         : 0.0;
     const uint64_t underruns = dsp.getUnderrunFrames();
     const uint64_t skippedInputFrames = dsp.getSkippedInputFrames();
+    const uint64_t pitchUpdateCount = dsp.getPitchUpdateCount();
+    const float detectedPitch = dsp.getLatestPitchFrequency();
+    const float correctedPitch =
+        dsp.getLatestCorrectedPitchFrequency();
+    const bool pitchTrackingPassed =
+        pitchUpdateCount > 0 &&
+        std::isfinite(detectedPitch) &&
+        std::abs(detectedPitch - inputFrequency) < 20.0f &&
+        std::isfinite(correctedPitch) &&
+        correctedPitch > 0.0f &&
+        std::abs(correctedPitch - detectedPitch) > 15.0f;
     const bool passed =
         !dsp.hasFailed() &&
         underruns == 0 &&
         skippedInputFrames == 0 &&
+        pitchTrackingPassed &&
         differenceRms > 0.01;
     if (!passed)
     {
@@ -106,6 +118,9 @@ bool runWorkerPipelineCheck()
                   << ", latency=" << latencySamples
                   << ", underrun frames=" << underruns
                   << ", skipped input frames=" << skippedInputFrames
+                  << ", pitch updates=" << pitchUpdateCount
+                  << ", detected pitch=" << detectedPitch
+                  << ", corrected pitch=" << correctedPitch
                   << ", aligned output difference RMS=" << differenceRms
                   << '\n';
     }
@@ -310,6 +325,100 @@ bool runLowLatencyOutputQueueBoundCheck()
     }
     return passed;
 }
+
+bool runPitchSearchRangeCheck()
+{
+    PitchSearchRange range;
+    if (!tryGetPitchSearchRange(31, 83, range) ||
+        std::abs(range.minimumFrequency - 49.0f) > 1.0f ||
+        std::abs(range.maximumFrequency - 987.8f) > 1.0f ||
+        tryGetPitchSearchRange(50, 50, range) ||
+        tryGetPitchSearchRange(60, 59, range) ||
+        tryGetPitchSearchRange(30, 60, range) ||
+        tryGetPitchSearchRange(60, 97, range))
+    {
+        std::cerr << "Custom pitch range conversion or validation failed.\n";
+        return false;
+    }
+
+    RealtimePluginDsp dsp;
+    RealtimePluginDspSettings settings;
+    settings.minimumPitchMidiNote = 60;
+    settings.maximumPitchMidiNote = 96;
+    if (!dsp.prepare(sampleRate, 1, static_cast<int>(blockFrames), settings))
+    {
+        std::cerr << "The realtime plugin DSP could not prepare for pitch range testing.\n";
+        return false;
+    }
+
+    constexpr size_t rangeSwitchBlock = 350;
+    constexpr size_t totalBlocks = 800;
+    constexpr float testFrequency = 110.0f;
+    std::vector<float> block(blockFrames);
+    auto nextDeadline = std::chrono::steady_clock::now();
+    const auto blockDuration = std::chrono::duration<double>(
+        static_cast<double>(blockFrames) / sampleRate);
+    bool rejectedOutsideSelectedRange = false;
+    bool detectedAfterRangeExpansion = false;
+
+    for (size_t blockIndex = 0; blockIndex < totalBlocks; ++blockIndex)
+    {
+        if (blockIndex == rangeSwitchBlock)
+        {
+            settings.minimumPitchMidiNote = 31;
+            settings.maximumPitchMidiNote = 59;
+        }
+
+        for (size_t frame = 0; frame < blockFrames; ++frame)
+        {
+            const size_t absoluteFrame = blockIndex * blockFrames + frame;
+            block[frame] = 0.5f * std::sin(
+                2.0 * 3.14159265358979323846 *
+                testFrequency * static_cast<double>(absoluteFrame) /
+                sampleRate);
+        }
+
+        dsp.setParameters(settings);
+        float* channels[] = {block.data()};
+        dsp.processBlock(channels, 1, blockFrames);
+
+        const float detectedPitch = dsp.getLatestPitchFrequency();
+        if (blockIndex > 100 &&
+            blockIndex < rangeSwitchBlock &&
+            detectedPitch == 0.0f &&
+            dsp.getPitchUpdateCount() > 0)
+        {
+            rejectedOutsideSelectedRange = true;
+        }
+        if (blockIndex > rangeSwitchBlock + 150 &&
+            detectedPitch > 80.0f &&
+            detectedPitch < 140.0f)
+        {
+            detectedAfterRangeExpansion = true;
+        }
+
+        nextDeadline += std::chrono::duration_cast<
+            std::chrono::steady_clock::duration>(blockDuration);
+        std::this_thread::sleep_until(nextDeadline);
+    }
+
+    const bool passed =
+        rejectedOutsideSelectedRange &&
+        detectedAfterRangeExpansion &&
+        !dsp.hasFailed();
+    if (!passed)
+    {
+        std::cerr << "Realtime custom pitch range change failed: rejected outside initial range="
+                  << (rejectedOutsideSelectedRange ? "yes" : "no")
+                  << ", detected after range expansion="
+                  << (detectedAfterRangeExpansion ? "yes" : "no")
+                  << ", final detected pitch="
+                  << dsp.getLatestPitchFrequency()
+                  << ", worker=" << (dsp.hasFailed() ? "failed" : "running")
+                  << '\n';
+    }
+    return passed;
+}
 }
 
 int main()
@@ -319,6 +428,8 @@ int main()
     if (!runDynamicModeSwitchCheck())
         return 1;
     if (!runLowLatencyOutputQueueBoundCheck())
+        return 1;
+    if (!runPitchSearchRangeCheck())
         return 1;
 
     std::cout << "Realtime plugin DSP pipeline and mode switching passed.\n";

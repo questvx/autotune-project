@@ -108,6 +108,7 @@ public:
         float flexTune,
         float naturalVibrato,
         float humanize);
+    bool setFrequencyRange(float minFrequency, float maxFrequency);
     bool finish(AutoPitchCorrectionResult& output);
 
 private:

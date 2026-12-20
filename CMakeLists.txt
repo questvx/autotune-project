@@ -39,6 +39,13 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(JUCE)
 
+target_sources(
+    AutoTuneEngineering
+    PRIVATE
+        src/dsp/pitchShifter/FullBandPitchShifter.cpp
+)
+target_link_libraries(AutoTuneEngineering PRIVATE juce::juce_dsp)
+
 juce_add_gui_app(
     AutoTuneStandalone
     PRODUCT_NAME "AutoTune"

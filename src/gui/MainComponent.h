@@ -8,21 +8,6 @@
 #include <memory>
 #include <vector>
 
-class AutoTuneLookAndFeel final : public juce::LookAndFeel_V4
-{
-public:
-    void drawRotarySlider(
-        juce::Graphics& graphics,
-        int x,
-        int y,
-        int width,
-        int height,
-        float sliderPosition,
-        float rotaryStartAngle,
-        float rotaryEndAngle,
-        juce::Slider& slider) override;
-};
-
 class MainComponent final : public juce::AudioAppComponent,
                             private juce::Timer
 {
@@ -53,11 +38,6 @@ private:
     void updatePlaybackControls();
     void updateProcessButton();
     void updatePlaybackSettings();
-    void updateRetuneSpeedValue();
-    void updateFlexTuneValue();
-    void updateNaturalVibratoValue();
-    void updateHumanizeValue();
-
     juce::Label titleLabel;
     juce::Label subtitleLabel;
     juce::Label inputLabel;
@@ -67,17 +47,12 @@ private:
     juce::Label retuneSpeedLabel;
     juce::Label formatLabel;
     juce::Label statusLabel;
-    juce::Label inputTypeLabel;
+    juce::Label pitchRangeLabel;
     juce::Label transposeLabel;
     juce::Label lowLatencyLabel;
     juce::Label flexTuneLabel;
     juce::Label naturalVibratoLabel;
     juce::Label humanizeLabel;
-    juce::Label retuneSpeedValueLabel;
-    juce::Label flexTuneValueLabel;
-    juce::Label naturalVibratoValueLabel;
-    juce::Label humanizeValueLabel;
-
     juce::TextButton inputButton{"Choose input WAV"};
     juce::TextButton outputButton{"Choose output"};
     juce::TextButton processButton{"Process and export"};
@@ -87,10 +62,10 @@ private:
     juce::TextButton settingsButton{"Settings"};
     juce::ComboBox rootNoteBox;
     juce::ComboBox scaleTypeBox;
-    juce::ComboBox inputTypeBox;
     juce::ToggleButton lowLatencyToggle{"Low latency"};
 
-    AutoTuneLookAndFeel knobLookAndFeel;
+    juce::LookAndFeel_V4 lookAndFeel;
+    juce::Slider pitchRangeSlider;
     juce::Slider retuneSpeedSlider;
     juce::Slider flexTuneSlider;
     juce::Slider naturalVibratoSlider;

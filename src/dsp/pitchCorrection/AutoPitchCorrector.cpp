@@ -455,6 +455,32 @@ struct AutoPitchCorrectorStream::Impl
         return true;
     }
 
+    bool setFrequencyRange(
+        float updatedMinFrequency,
+        float updatedMaxFrequency)
+    {
+        if (!valid || finished || failed ||
+            !std::isfinite(updatedMinFrequency) ||
+            updatedMinFrequency <= 0.0f ||
+            !std::isfinite(updatedMaxFrequency) ||
+            updatedMaxFrequency <= updatedMinFrequency)
+        {
+            return false;
+        }
+
+        if (minFrequency == updatedMinFrequency &&
+            maxFrequency == updatedMaxFrequency)
+        {
+            return true;
+        }
+
+        minFrequency = updatedMinFrequency;
+        maxFrequency = updatedMaxFrequency;
+        stabilizer.reset();
+        hasPreviousRawTrack = false;
+        return true;
+    }
+
     bool finish(AutoPitchCorrectionResult& output)
     {
         output = {};
@@ -1065,6 +1091,14 @@ bool AutoPitchCorrectorStream::setParameters(
             flexTune,
             naturalVibrato,
             humanize);
+}
+
+bool AutoPitchCorrectorStream::setFrequencyRange(
+    float minFrequency,
+    float maxFrequency)
+{
+    return impl != nullptr &&
+        impl->setFrequencyRange(minFrequency, maxFrequency);
 }
 
 bool AutoPitchCorrectorStream::finish(

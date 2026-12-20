@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../dsp/pitchCorrection/AutoPitchCorrector.h"
+#include "../dsp/pitchCorrection/PitchSearchRange.h"
 #include "../dsp/pitchShifter/FullBandPitchShifter.h"
 #include "../playback/BoundedAudioFrameQueue.h"
 #include "../scale/Scale.h"
@@ -22,6 +23,8 @@ struct RealtimePluginDspSettings
     float humanizePercent = 20.0f;
     int transposeSemitones = 0;
     bool lowLatencyMode = false;
+    int minimumPitchMidiNote = 31;
+    int maximumPitchMidiNote = 83;
 
     bool operator==(const RealtimePluginDspSettings&) const = default;
 };
@@ -50,6 +53,9 @@ public:
         size_t frameCount) noexcept;
 
     int getLatencySamples() const noexcept;
+    float getLatestPitchFrequency() const noexcept;
+    float getLatestCorrectedPitchFrequency() const noexcept;
+    uint64_t getPitchUpdateCount() const noexcept;
     uint64_t getUnderrunFrames() const noexcept;
     uint64_t getSkippedInputFrames() const noexcept;
     uint64_t getSkippedOutputFrames() const noexcept;
@@ -106,6 +112,9 @@ private:
     float sampleRate = 0.0f;
     std::atomic<int> latencySamples{0};
     std::atomic<int> acknowledgedLatencySamples{0};
+    std::atomic<float> latestPitchFrequency{0.0f};
+    std::atomic<float> latestCorrectedPitchFrequency{0.0f};
+    std::atomic<uint64_t> pitchUpdateCount{0};
     std::atomic<bool> appliedLowLatencyMode{false};
     std::atomic<bool> appliedTransposerBypassed{false};
     std::atomic<bool> modeTransitionRequested{false};
@@ -130,6 +139,8 @@ private:
     std::atomic<float> naturalVibratoPercent{30.0f};
     std::atomic<float> humanizePercent{20.0f};
     std::atomic<int> transposeSemitones{0};
+    std::atomic<int> minimumPitchMidiNote{31};
+    std::atomic<int> maximumPitchMidiNote{83};
     std::atomic<bool> lowLatencyMode{false};
     std::atomic<bool> transposerBypassRequested{false};
 };

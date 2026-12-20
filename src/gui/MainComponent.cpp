@@ -27,6 +27,12 @@
 
 namespace
 {
+const juce::Colour backgroundColour(0xff0a1020);
+const juce::Colour panelColour(0xff111a2a);
+const juce::Colour borderColour(0xff25334a);
+const juce::Colour textColour(0xffe6edf7);
+const juce::Colour mutedTextColour(0xff8493a8);
+
 void printPlaybackMetrics(const RealtimePlaybackEngine& engine)
 {
     const double averageLoad =
@@ -173,100 +179,52 @@ void appendCorrectionResult(
 
 }
 
-void AutoTuneLookAndFeel::drawRotarySlider(
-    juce::Graphics& graphics,
-    int x,
-    int y,
-    int width,
-    int height,
-    float sliderPosition,
-    float rotaryStartAngle,
-    float rotaryEndAngle,
-    juce::Slider& slider)
-{
-    const float radius = static_cast<float>(std::min(width, height)) * 0.39f;
-    const float centreX = static_cast<float>(x) +
-        static_cast<float>(width) * 0.5f;
-    const float centreY = static_cast<float>(y) +
-        static_cast<float>(height) * 0.5f;
-    const float angle = rotaryStartAngle +
-        juce::jlimit(0.0f, 1.0f, sliderPosition) *
-            (rotaryEndAngle - rotaryStartAngle);
-    const juce::PathStrokeType arcStroke(
-        4.0f,
-        juce::PathStrokeType::curved,
-        juce::PathStrokeType::rounded);
-
-    juce::Path backgroundArc;
-    backgroundArc.addCentredArc(
-        centreX,
-        centreY,
-        radius,
-        radius,
-        0.0f,
-        rotaryStartAngle,
-        rotaryEndAngle,
-        true);
-    graphics.setColour(juce::Colour(0xff29364a));
-    graphics.strokePath(backgroundArc, arcStroke);
-
-    juce::Path valueArc;
-    valueArc.addCentredArc(
-        centreX,
-        centreY,
-        radius,
-        radius,
-        0.0f,
-        rotaryStartAngle,
-        angle,
-        true);
-    graphics.setColour(
-        slider.isEnabled()
-            ? slider.findColour(juce::Slider::rotarySliderFillColourId)
-            : juce::Colour(0xff596579));
-    graphics.strokePath(valueArc, arcStroke);
-
-    const float dialRadius = radius * 0.76f;
-    graphics.setColour(juce::Colour(0xff152033));
-    graphics.fillEllipse(
-        centreX - dialRadius,
-        centreY - dialRadius,
-        dialRadius * 2.0f,
-        dialRadius * 2.0f);
-
-    graphics.setColour(juce::Colour(0xff9aa9be));
-    graphics.drawEllipse(
-        centreX - dialRadius,
-        centreY - dialRadius,
-        dialRadius * 2.0f,
-        dialRadius * 2.0f,
-        1.0f);
-
-    const float pointerLength = dialRadius * 0.66f;
-    graphics.setColour(juce::Colour(0xffe6edf7));
-    graphics.drawLine(
-        centreX,
-        centreY,
-        centreX + std::sin(angle) * pointerLength,
-        centreY - std::cos(angle) * pointerLength,
-        2.0f);
-    graphics.fillEllipse(centreX - 2.5f, centreY - 2.5f, 5.0f, 5.0f);
-}
-
 MainComponent::MainComponent()
 {
+    setLookAndFeel(&lookAndFeel);
+    lookAndFeel.setColour(
+        juce::ComboBox::backgroundColourId,
+        panelColour);
+    lookAndFeel.setColour(
+        juce::ComboBox::textColourId,
+        textColour);
+    lookAndFeel.setColour(
+        juce::ComboBox::outlineColourId,
+        borderColour);
+    lookAndFeel.setColour(
+        juce::ComboBox::arrowColourId,
+        mutedTextColour);
+    lookAndFeel.setColour(
+        juce::PopupMenu::backgroundColourId,
+        panelColour);
+    lookAndFeel.setColour(
+        juce::PopupMenu::textColourId,
+        textColour);
+    lookAndFeel.setColour(
+        juce::Slider::textBoxTextColourId,
+        textColour);
+    lookAndFeel.setColour(
+        juce::Slider::textBoxBackgroundColourId,
+        panelColour);
+    lookAndFeel.setColour(
+        juce::Slider::textBoxOutlineColourId,
+        borderColour);
+    lookAndFeel.setColour(
+        juce::Slider::rotarySliderOutlineColourId,
+        borderColour);
+
     titleLabel.setText("AutoTune", juce::dontSendNotification);
-    titleLabel.setFont(juce::Font(juce::FontOptions(25.0f, juce::Font::bold)));
+    titleLabel.setFont(juce::Font(juce::FontOptions(24.0f, juce::Font::bold)));
     titleLabel.setColour(
         juce::Label::textColourId,
-        juce::Colour(0xfff3f4f6));
+        textColour);
 
     subtitleLabel.setText(
-        "PITCH CORRECTION  /  MONO + STEREO WAV",
+        "STANDALONE",
         juce::dontSendNotification);
     subtitleLabel.setColour(
         juce::Label::textColourId,
-        juce::Colour(0xff8292aa));
+        mutedTextColour);
 
     inputLabel.setText("No input selected", juce::dontSendNotification);
     outputLabel.setText("No output selected", juce::dontSendNotification);
@@ -278,36 +236,35 @@ MainComponent::MainComponent()
     for (juce::Label* label :
          {&inputLabel, &outputLabel, &rootNoteLabel, &scaleTypeLabel,
           &retuneSpeedLabel, &formatLabel, &statusLabel,
-          &inputTypeLabel, &transposeLabel,
+          &pitchRangeLabel, &transposeLabel,
           &lowLatencyLabel, &flexTuneLabel, &naturalVibratoLabel,
-          &humanizeLabel, &retuneSpeedValueLabel, &flexTuneValueLabel,
-          &naturalVibratoValueLabel, &humanizeValueLabel})
+          &humanizeLabel})
     {
         label->setColour(
             juce::Label::textColourId,
-            juce::Colour(0xffc7d2e2));
+            textColour);
     }
 
     rootNoteLabel.setText("Root note", juce::dontSendNotification);
     scaleTypeLabel.setText("Scale", juce::dontSendNotification);
-    retuneSpeedLabel.setText("Retune speed", juce::dontSendNotification);
+    retuneSpeedLabel.setText("Retune Speed", juce::dontSendNotification);
     flexTuneLabel.setText("Flex Tune", juce::dontSendNotification);
     naturalVibratoLabel.setText(
         "Natural Vibrato",
         juce::dontSendNotification);
     humanizeLabel.setText("Humanize", juce::dontSendNotification);
-    inputTypeLabel.setText("Input Type  |  WIP", juce::dontSendNotification);
+    pitchRangeLabel.setText("Range: G1 - B5", juce::dontSendNotification);
     transposeLabel.setText("Transpose", juce::dontSendNotification);
     lowLatencyLabel.setText("WIP", juce::dontSendNotification);
     formatLabel.setColour(
         juce::Label::textColourId,
-        juce::Colour(0xff8493a8));
+        mutedTextColour);
     statusLabel.setColour(
         juce::Label::textColourId,
         juce::Colour(0xffaebbd0));
     lowLatencyLabel.setColour(
         juce::Label::textColourId,
-        juce::Colour(0xff8190a6));
+        mutedTextColour);
 
     static constexpr std::array<const char*, 12> noteNames{
         "C", "C#", "D", "D#", "E", "F",
@@ -322,12 +279,58 @@ MainComponent::MainComponent()
     scaleTypeBox.setSelectedId(1);
     scaleTypeBox.onChange = [this] { updatePlaybackSettings(); };
 
-    inputTypeBox.addItem("Low Male", 1);
-    inputTypeBox.addItem("High Male", 2);
-    inputTypeBox.addItem("Low Female", 3);
-    inputTypeBox.addItem("High Female", 4);
-    inputTypeBox.setSelectedId(1);
-    inputTypeBox.setEnabled(false);
+    pitchRangeSlider.setSliderStyle(juce::Slider::TwoValueHorizontal);
+    pitchRangeSlider.setTextBoxStyle(
+        juce::Slider::NoTextBox,
+        false,
+        0,
+        0);
+    pitchRangeSlider.setRange(
+        lowestSelectablePitchMidiNote,
+        highestSelectablePitchMidiNote,
+        1);
+    pitchRangeSlider.setMinAndMaxValues(31, 83, juce::dontSendNotification);
+    pitchRangeSlider.setColour(
+        juce::Slider::trackColourId,
+        juce::Colour(0xff4b8cff));
+    pitchRangeSlider.setColour(
+        juce::Slider::thumbColourId,
+        textColour);
+    pitchRangeSlider.setColour(
+        juce::Slider::backgroundColourId,
+        borderColour);
+    pitchRangeSlider.setTooltip(
+        "Drag either handle to set the lowest and highest detected notes.");
+    pitchRangeSlider.onValueChange = [this]
+    {
+        int minimumMidiNote =
+            static_cast<int>(std::lround(pitchRangeSlider.getMinValue()));
+        int maximumMidiNote =
+            static_cast<int>(std::lround(pitchRangeSlider.getMaxValue()));
+        if (minimumMidiNote >= maximumMidiNote)
+        {
+            if (pitchRangeSlider.getThumbBeingDragged() == 1)
+            {
+                minimumMidiNote = maximumMidiNote - 1;
+                pitchRangeSlider.setMinValue(
+                    minimumMidiNote,
+                    juce::dontSendNotification);
+            }
+            else
+            {
+                maximumMidiNote = minimumMidiNote + 1;
+                pitchRangeSlider.setMaxValue(
+                    maximumMidiNote,
+                    juce::dontSendNotification);
+            }
+        }
+
+        pitchRangeLabel.setText(
+            "Range: " + pitchNameForMidiNote(minimumMidiNote) + " - " +
+                pitchNameForMidiNote(maximumMidiNote),
+            juce::dontSendNotification);
+        updatePlaybackSettings();
+    };
 
     transposeSlider.setSliderStyle(juce::Slider::LinearHorizontal);
     transposeSlider.setTextBoxStyle(
@@ -338,6 +341,21 @@ MainComponent::MainComponent()
     transposeSlider.setRange(-12, 12, 1);
     transposeSlider.setValue(0);
     transposeSlider.setTextValueSuffix(" st");
+    transposeSlider.setColour(
+        juce::Slider::trackColourId,
+        juce::Colour(0xff4b8cff));
+    transposeSlider.setColour(
+        juce::Slider::thumbColourId,
+        textColour);
+    transposeSlider.setColour(
+        juce::Slider::textBoxTextColourId,
+        textColour);
+    transposeSlider.setColour(
+        juce::Slider::textBoxBackgroundColourId,
+        panelColour);
+    transposeSlider.setColour(
+        juce::Slider::textBoxOutlineColourId,
+        borderColour);
     transposeSlider.setTooltip(
         "Shift the corrected pitch by whole semitones.");
     transposeSlider.onValueChange =
@@ -347,28 +365,41 @@ MainComponent::MainComponent()
     auto configureRotary = [this](juce::Slider& slider, juce::Colour accent)
     {
         slider.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
-        slider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
-        slider.setRotaryParameters(
-            juce::MathConstants<float>::pi * 1.2f,
-            juce::MathConstants<float>::pi * 2.8f,
-            true);
+        slider.setNumDecimalPlacesToDisplay(0);
+        slider.setTextBoxStyle(
+            juce::Slider::TextBoxBelow,
+            false,
+            64,
+            20);
+        slider.setTextValueSuffix("%");
         slider.setColour(
             juce::Slider::rotarySliderFillColourId,
             accent);
-        slider.setLookAndFeel(&knobLookAndFeel);
+        slider.setColour(
+            juce::Slider::thumbColourId,
+            textColour);
+        slider.setColour(
+            juce::Slider::textBoxTextColourId,
+            textColour);
+        slider.setColour(
+            juce::Slider::textBoxBackgroundColourId,
+            panelColour);
+        slider.setColour(
+            juce::Slider::textBoxOutlineColourId,
+            borderColour);
     };
 
     configureRotary(retuneSpeedSlider, juce::Colour(0xff4b8cff));
     retuneSpeedSlider.setRange(1.0, 100.0, 1.0);
     retuneSpeedSlider.setValue(100.0);
-    retuneSpeedSlider.onValueChange = [this] { updateRetuneSpeedValue(); };
+    retuneSpeedSlider.onValueChange = [this] { updatePlaybackSettings(); };
 
     configureRotary(flexTuneSlider, juce::Colour(0xff27d6a5));
     flexTuneSlider.setRange(0.0, 100.0, 1.0);
     flexTuneSlider.setValue(50.0);
     flexTuneSlider.setTooltip(
         "0%: full correction. At 100%, corrections fade in between 30 and 60 cents.");
-    flexTuneSlider.onValueChange = [this] { updateFlexTuneValue(); };
+    flexTuneSlider.onValueChange = [this] { updatePlaybackSettings(); };
 
     configureRotary(naturalVibratoSlider, juce::Colour(0xff9278ff));
     naturalVibratoSlider.setRange(0.0, 100.0, 1.0);
@@ -376,26 +407,15 @@ MainComponent::MainComponent()
     naturalVibratoSlider.setTooltip(
         "0%: flatten natural vibrato. 100%: preserve input vibrato.");
     naturalVibratoSlider.onValueChange =
-        [this] { updateNaturalVibratoValue(); };
+        [this] { updatePlaybackSettings(); };
 
     configureRotary(humanizeSlider, juce::Colour(0xffffbd48));
     humanizeSlider.setRange(0.0, 100.0, 1.0);
     humanizeSlider.setValue(20.0);
     humanizeSlider.setTooltip(
         "Gradually slows correction on sustained notes; note changes retain the selected Retune Speed.");
-    humanizeSlider.onValueChange = [this] { updateHumanizeValue(); };
-
-    updateRetuneSpeedValue();
-    updateFlexTuneValue();
-    updateNaturalVibratoValue();
-    updateHumanizeValue();
+    humanizeSlider.onValueChange = [this] { updatePlaybackSettings(); };
     updatePlaybackSettings();
-    for (juce::Label* valueLabel :
-         {&retuneSpeedValueLabel, &flexTuneValueLabel,
-          &naturalVibratoValueLabel, &humanizeValueLabel})
-    {
-        valueLabel->setJustificationType(juce::Justification::centred);
-    }
 
     processButton.setColour(
         juce::TextButton::buttonColourId,
@@ -422,7 +442,7 @@ MainComponent::MainComponent()
     stopButton.onClick = [this] { stopProcessedAudio(); };
     settingsButton.onClick = [this] { showAudioSettings(); };
 
-    const std::array<juce::Component*, 35> components{
+    const std::array<juce::Component*, 31> components{
         &titleLabel,
         &subtitleLabel,
         &inputLabel,
@@ -432,16 +452,12 @@ MainComponent::MainComponent()
         &retuneSpeedLabel,
         &formatLabel,
         &statusLabel,
-        &inputTypeLabel,
+        &pitchRangeLabel,
         &transposeLabel,
         &lowLatencyLabel,
         &flexTuneLabel,
         &naturalVibratoLabel,
         &humanizeLabel,
-        &retuneSpeedValueLabel,
-        &flexTuneValueLabel,
-        &naturalVibratoValueLabel,
-        &humanizeValueLabel,
         &inputButton,
         &outputButton,
         &processButton,
@@ -451,7 +467,7 @@ MainComponent::MainComponent()
         &settingsButton,
         &rootNoteBox,
         &scaleTypeBox,
-        &inputTypeBox,
+        &pitchRangeSlider,
         &lowLatencyToggle,
         &retuneSpeedSlider,
         &flexTuneSlider,
@@ -478,6 +494,7 @@ MainComponent::MainComponent()
 
 MainComponent::~MainComponent()
 {
+    setLookAndFeel(nullptr);
     stopTimer();
     playbackEngine.setOutputEnabled(false);
     shutdownAudio();
@@ -650,9 +667,11 @@ void MainComponent::timerCallback()
 
 void MainComponent::paint(juce::Graphics& graphics)
 {
-    graphics.fillAll(juce::Colour(0xff0a1020));
+    graphics.fillAll(backgroundColour);
 
-    auto panels = getLocalBounds().reduced(22);
+    const auto header =
+        getLocalBounds().reduced(20).removeFromTop(44);
+    auto panels = getLocalBounds().reduced(20);
     panels.removeFromTop(56);
     auto topPanel = panels.removeFromTop(328);
     auto settingsPanel = topPanel.removeFromRight(248);
@@ -660,16 +679,16 @@ void MainComponent::paint(juce::Graphics& graphics)
     panels.removeFromTop(14);
     const auto knobPanel = panels;
 
-    graphics.setColour(juce::Colour(0xff111a2a));
-    graphics.fillRoundedRectangle(topPanel.toFloat(), 16.0f);
-    graphics.setColour(juce::Colour(0xff101a2b));
-    graphics.fillRoundedRectangle(settingsPanel.toFloat(), 16.0f);
-    graphics.setColour(juce::Colour(0xff111a2a));
-    graphics.fillRoundedRectangle(knobPanel.toFloat(), 16.0f);
-    graphics.setColour(juce::Colour(0xff25334a));
-    graphics.drawRoundedRectangle(topPanel.toFloat(), 16.0f, 1.0f);
-    graphics.drawRoundedRectangle(settingsPanel.toFloat(), 16.0f, 1.0f);
-    graphics.drawRoundedRectangle(knobPanel.toFloat(), 16.0f, 1.0f);
+    graphics.setColour(panelColour);
+    graphics.fillRoundedRectangle(header.toFloat(), 10.0f);
+    graphics.fillRoundedRectangle(topPanel.toFloat(), 10.0f);
+    graphics.fillRoundedRectangle(settingsPanel.toFloat(), 10.0f);
+    graphics.fillRoundedRectangle(knobPanel.toFloat(), 10.0f);
+    graphics.setColour(borderColour);
+    graphics.drawRoundedRectangle(header.toFloat(), 10.0f, 1.0f);
+    graphics.drawRoundedRectangle(topPanel.toFloat(), 10.0f, 1.0f);
+    graphics.drawRoundedRectangle(settingsPanel.toFloat(), 10.0f, 1.0f);
+    graphics.drawRoundedRectangle(knobPanel.toFloat(), 10.0f, 1.0f);
 
     if (waveformDisplayArea.isEmpty())
         return;
@@ -681,7 +700,7 @@ void MainComponent::paint(juce::Graphics& graphics)
     const float maxHeight =
         static_cast<float>(waveformDisplayArea.getHeight()) * 0.42f;
 
-    graphics.setColour(juce::Colour(0xff26364e));
+    graphics.setColour(borderColour);
     graphics.drawLine(
         static_cast<float>(waveformDisplayArea.getX() + 8),
         centreY,
@@ -720,7 +739,7 @@ void MainComponent::paint(juce::Graphics& graphics)
 
 void MainComponent::resized()
 {
-    auto area = getLocalBounds().reduced(22);
+    auto area = getLocalBounds().reduced(20);
     auto header = area.removeFromTop(44);
     settingsButton.setBounds(header.removeFromRight(38).reduced(0, 2));
     titleLabel.setBounds(header.removeFromLeft(145));
@@ -762,18 +781,20 @@ void MainComponent::resized()
     scaleTypeLabel.setBounds(settingsArea.removeFromTop(20));
     scaleTypeBox.setBounds(settingsArea.removeFromTop(30));
     settingsArea.removeFromTop(7);
-    inputTypeLabel.setBounds(settingsArea.removeFromTop(20));
-    inputTypeBox.setBounds(settingsArea.removeFromTop(30));
+    auto lowLatencyRow = settingsArea.removeFromTop(50);
+    lowLatencyToggle.setBounds(
+        lowLatencyRow.removeFromLeft(138).withHeight(28));
+    lowLatencyLabel.setBounds(lowLatencyRow);
     settingsArea.removeFromTop(7);
     transposeLabel.setBounds(settingsArea.removeFromTop(20));
     transposeSlider.setBounds(settingsArea.removeFromTop(34));
     settingsArea.removeFromTop(5);
-    auto latencyRow = settingsArea.removeFromTop(28);
-    lowLatencyToggle.setBounds(latencyRow.removeFromLeft(138));
-    lowLatencyLabel.setBounds(latencyRow);
+    auto pitchRangeRow = settingsArea.removeFromTop(28);
+    pitchRangeLabel.setBounds(pitchRangeRow.removeFromLeft(95));
+    pitchRangeSlider.setBounds(pitchRangeRow);
 
     area.removeFromTop(14);
-    auto knobArea = area.reduced(14, 10);
+    auto knobArea = area.reduced(8, 8);
     std::array<juce::Label*, 4> knobLabels{
         &retuneSpeedLabel,
         &flexTuneLabel,
@@ -784,21 +805,14 @@ void MainComponent::resized()
         &flexTuneSlider,
         &naturalVibratoSlider,
         &humanizeSlider};
-    std::array<juce::Label*, 4> knobValues{
-        &retuneSpeedValueLabel,
-        &flexTuneValueLabel,
-        &naturalVibratoValueLabel,
-        &humanizeValueLabel};
-
     const int columnWidth = knobArea.getWidth() / 4;
     for (size_t i = 0; i < knobLabels.size(); ++i)
     {
         auto column = i + 1 == knobLabels.size()
             ? knobArea
             : knobArea.removeFromLeft(columnWidth);
-        knobLabels[i]->setBounds(column.removeFromTop(24));
-        knobs[i]->setBounds(column.removeFromTop(122).reduced(22, 0));
-        knobValues[i]->setBounds(column.removeFromTop(22));
+        knobLabels[i]->setBounds(column.removeFromTop(22));
+        knobs[i]->setBounds(column.removeFromTop(144).reduced(8, 0));
     }
 }
 
@@ -1008,6 +1022,21 @@ void MainComponent::startProcessing()
         static_cast<float>(humanizeSlider.getValue() / 100.0);
     const int transposeSemitones =
         static_cast<int>(transposeSlider.getValue());
+    PitchSearchRange pitchRange;
+    const int minimumPitchMidiNote =
+        static_cast<int>(std::lround(pitchRangeSlider.getMinValue()));
+    const int maximumPitchMidiNote =
+        static_cast<int>(std::lround(pitchRangeSlider.getMaxValue()));
+    if (!tryGetPitchSearchRange(
+            minimumPitchMidiNote,
+            maximumPitchMidiNote,
+            pitchRange))
+    {
+        statusLabel.setText(
+            "Choose a valid pitch range before processing.",
+            juce::dontSendNotification);
+        return;
+    }
     auto safeThis = juce::Component::SafePointer<MainComponent>(this);
 
     setProcessingState(true);
@@ -1030,7 +1059,8 @@ void MainComponent::startProcessing()
          flexTune,
          naturalVibrato,
          humanize,
-         transposeSemitones]
+         transposeSemitones,
+         pitchRange]
         {
             bool succeeded = false;
             juce::String message;
@@ -1078,8 +1108,8 @@ void MainComponent::startProcessing()
                     scale,
                     2048,
                     512,
-                    50.0f,
-                    1000.0f,
+                    pitchRange.minimumFrequency,
+                    pitchRange.maximumFrequency,
                     retuneSpeed,
                     true,
                     true,
@@ -1285,6 +1315,21 @@ void MainComponent::playProcessedAudio()
     {
         const std::filesystem::path inputPath(
             inputFile.getFullPathName().toStdString());
+        const int minimumPitchMidiNote =
+            static_cast<int>(std::lround(pitchRangeSlider.getMinValue()));
+        const int maximumPitchMidiNote =
+            static_cast<int>(std::lround(pitchRangeSlider.getMaxValue()));
+        PitchSearchRange pitchRange;
+        if (!tryGetPitchSearchRange(
+                minimumPitchMidiNote,
+                maximumPitchMidiNote,
+                pitchRange))
+        {
+            statusLabel.setText(
+                "Choose a valid pitch range before playback.",
+                juce::dontSendNotification);
+            return;
+        }
         updatePlaybackSettings();
         if (!playbackEngine.start(
                 inputPath,
@@ -1299,7 +1344,9 @@ void MainComponent::playProcessedAudio()
                     static_cast<float>(
                         naturalVibratoSlider.getValue() / 100.0),
                     static_cast<float>(humanizeSlider.getValue() / 100.0),
-                    static_cast<int>(transposeSlider.getValue())}))
+                    static_cast<int>(transposeSlider.getValue()),
+                    minimumPitchMidiNote,
+                    maximumPitchMidiNote}))
         {
             statusLabel.setText(
                 playbackEngine.getErrorMessage(),
@@ -1358,6 +1405,7 @@ void MainComponent::updatePlaybackControls()
     const bool canEditSettings = !processing;
     rootNoteBox.setEnabled(canEditSettings);
     scaleTypeBox.setEnabled(canEditSettings);
+    pitchRangeSlider.setEnabled(canEditSettings);
     retuneSpeedSlider.setEnabled(canEditSettings);
     flexTuneSlider.setEnabled(canEditSettings);
     naturalVibratoSlider.setEnabled(canEditSettings);
@@ -1380,42 +1428,23 @@ void MainComponent::updateProcessButton()
         outputFile != juce::File());
 }
 
-void MainComponent::updateRetuneSpeedValue()
-{
-    retuneSpeedValueLabel.setText(
-        juce::String(
-            static_cast<int>(retuneSpeedSlider.getValue())) + "%",
-        juce::dontSendNotification);
-    updatePlaybackSettings();
-}
-
-void MainComponent::updateFlexTuneValue()
-{
-    flexTuneValueLabel.setText(
-        juce::String(static_cast<int>(flexTuneSlider.getValue())) + "%",
-        juce::dontSendNotification);
-    updatePlaybackSettings();
-}
-
-void MainComponent::updateNaturalVibratoValue()
-{
-    naturalVibratoValueLabel.setText(
-        juce::String(
-            static_cast<int>(naturalVibratoSlider.getValue())) + "%",
-        juce::dontSendNotification);
-    updatePlaybackSettings();
-}
-
-void MainComponent::updateHumanizeValue()
-{
-    humanizeValueLabel.setText(
-        juce::String(static_cast<int>(humanizeSlider.getValue())) + "%",
-        juce::dontSendNotification);
-    updatePlaybackSettings();
-}
-
 void MainComponent::updatePlaybackSettings()
 {
+    const int minimumPitchMidiNote =
+        static_cast<int>(std::lround(pitchRangeSlider.getMinValue()));
+    const int maximumPitchMidiNote =
+        static_cast<int>(std::lround(pitchRangeSlider.getMaxValue()));
+    PitchSearchRange pitchRange;
+    if (!tryGetPitchSearchRange(
+            minimumPitchMidiNote,
+            maximumPitchMidiNote,
+            pitchRange))
+    {
+        juce::Logger::writeToLog(
+            "The selected pitch search range is invalid.");
+        return;
+    }
+
     playbackEngine.setSettings(RealtimePlaybackSettings{
         60 + rootNoteBox.getSelectedId() - 1,
         scaleTypeBox.getSelectedId() == 2
@@ -1425,5 +1454,7 @@ void MainComponent::updatePlaybackSettings()
         static_cast<float>(flexTuneSlider.getValue() / 100.0),
         static_cast<float>(naturalVibratoSlider.getValue() / 100.0),
         static_cast<float>(humanizeSlider.getValue() / 100.0),
-        static_cast<int>(transposeSlider.getValue())});
+        static_cast<int>(transposeSlider.getValue()),
+        minimumPitchMidiNote,
+        maximumPitchMidiNote});
 }
