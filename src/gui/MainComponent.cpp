@@ -7,6 +7,8 @@
 
 #include "MainComponent.h"
 
+#include <BinaryData.h>
+
 #include "dsp/pitchCorrection/AutoPitchCorrector.h"
 #include "dsp/pitchShifter/FullBandPitchShifter.h"
 #include "scale/Scale.h"
@@ -27,11 +29,62 @@
 
 namespace
 {
-const juce::Colour backgroundColour(0xff0a1020);
-const juce::Colour panelColour(0xff111a2a);
-const juce::Colour borderColour(0xff25334a);
-const juce::Colour textColour(0xffe6edf7);
-const juce::Colour mutedTextColour(0xff8493a8);
+const juce::Colour backgroundColour(0xff70cbd5);
+const juce::Colour borderColour(juce::Colours::white);
+const juce::Colour textColour(juce::Colours::white);
+const juce::Colour mutedTextColour(juce::Colours::white);
+const juce::Colour pitchAccentColour(0xff00ff00);
+const juce::Colour correctedPitchColour(0xffff08e6);
+const juce::Colour controlBackgroundColour(
+    juce::Colours::white.withAlpha(0.20f));
+const juce::Colour knobFaceColour(juce::Colours::white.withAlpha(0.45f));
+
+juce::Typeface::Ptr loadEmbeddedTypeface(
+    const char* data,
+    int dataSize,
+    const juce::String& name)
+{
+    auto typeface = juce::Typeface::createSystemTypefaceFor(
+        data,
+        static_cast<size_t>(dataSize));
+    if (typeface == nullptr)
+        juce::Logger::writeToLog("Failed to load embedded font: " + name);
+    return typeface;
+}
+
+const juce::Typeface::Ptr& audiowideTypeface()
+{
+    static const auto typeface = loadEmbeddedTypeface(
+        BinaryData::AudiowideRegular_ttf,
+        BinaryData::AudiowideRegular_ttfSize,
+        "Audiowide");
+    return typeface;
+}
+
+const juce::Typeface::Ptr& oxaniumTypeface()
+{
+    static const auto typeface = loadEmbeddedTypeface(
+        BinaryData::OxaniumSemiBold_ttf,
+        BinaryData::OxaniumSemiBold_ttfSize,
+        "Oxanium");
+    return typeface;
+}
+
+juce::Font makeAudiowideFont(float height)
+{
+    const auto& typeface = audiowideTypeface();
+    return typeface != nullptr
+        ? juce::Font(juce::FontOptions(typeface).withHeight(height))
+        : juce::Font(juce::FontOptions(height));
+}
+
+juce::Font makeOxaniumFont(float height)
+{
+    const auto& typeface = oxaniumTypeface();
+    return typeface != nullptr
+        ? juce::Font(juce::FontOptions(typeface).withHeight(height))
+        : juce::Font(juce::FontOptions(height));
+}
 
 void printPlaybackMetrics(const RealtimePlaybackEngine& engine)
 {
@@ -184,7 +237,7 @@ MainComponent::MainComponent()
     setLookAndFeel(&lookAndFeel);
     lookAndFeel.setColour(
         juce::ComboBox::backgroundColourId,
-        panelColour);
+        controlBackgroundColour);
     lookAndFeel.setColour(
         juce::ComboBox::textColourId,
         textColour);
@@ -196,16 +249,22 @@ MainComponent::MainComponent()
         mutedTextColour);
     lookAndFeel.setColour(
         juce::PopupMenu::backgroundColourId,
-        panelColour);
+        juce::Colours::white);
     lookAndFeel.setColour(
         juce::PopupMenu::textColourId,
-        textColour);
+        juce::Colour(0xff202020));
+    lookAndFeel.setColour(
+        juce::PopupMenu::highlightedBackgroundColourId,
+        juce::Colour(0xff3b6e9a));
+    lookAndFeel.setColour(
+        juce::PopupMenu::highlightedTextColourId,
+        juce::Colours::white);
     lookAndFeel.setColour(
         juce::Slider::textBoxTextColourId,
         textColour);
     lookAndFeel.setColour(
         juce::Slider::textBoxBackgroundColourId,
-        panelColour);
+        controlBackgroundColour);
     lookAndFeel.setColour(
         juce::Slider::textBoxOutlineColourId,
         borderColour);
@@ -213,8 +272,17 @@ MainComponent::MainComponent()
         juce::Slider::rotarySliderOutlineColourId,
         borderColour);
 
+    backgroundImage = juce::ImageCache::getFromMemory(
+        BinaryData::autotunebackground2_png,
+        BinaryData::autotunebackground2_pngSize);
+    if (!backgroundImage.isValid())
+    {
+        juce::Logger::writeToLog(
+            "The embedded AutoTune background image could not be loaded.");
+    }
+
     titleLabel.setText("AutoTune", juce::dontSendNotification);
-    titleLabel.setFont(juce::Font(juce::FontOptions(24.0f, juce::Font::bold)));
+    titleLabel.setFont(makeAudiowideFont(24.0f));
     titleLabel.setColour(
         juce::Label::textColourId,
         textColour);
@@ -240,6 +308,7 @@ MainComponent::MainComponent()
           &lowLatencyLabel, &flexTuneLabel, &naturalVibratoLabel,
           &humanizeLabel})
     {
+        label->setFont(makeOxaniumFont(label->getFont().getHeight()));
         label->setColour(
             juce::Label::textColourId,
             textColour);
@@ -292,7 +361,7 @@ MainComponent::MainComponent()
     pitchRangeSlider.setMinAndMaxValues(31, 83, juce::dontSendNotification);
     pitchRangeSlider.setColour(
         juce::Slider::trackColourId,
-        juce::Colour(0xff4b8cff));
+        pitchAccentColour);
     pitchRangeSlider.setColour(
         juce::Slider::thumbColourId,
         textColour);
@@ -343,7 +412,7 @@ MainComponent::MainComponent()
     transposeSlider.setTextValueSuffix(" st");
     transposeSlider.setColour(
         juce::Slider::trackColourId,
-        juce::Colour(0xff4b8cff));
+        pitchAccentColour);
     transposeSlider.setColour(
         juce::Slider::thumbColourId,
         textColour);
@@ -352,7 +421,7 @@ MainComponent::MainComponent()
         textColour);
     transposeSlider.setColour(
         juce::Slider::textBoxBackgroundColourId,
-        panelColour);
+        controlBackgroundColour);
     transposeSlider.setColour(
         juce::Slider::textBoxOutlineColourId,
         borderColour);
@@ -383,25 +452,31 @@ MainComponent::MainComponent()
             textColour);
         slider.setColour(
             juce::Slider::textBoxBackgroundColourId,
-            panelColour);
+            controlBackgroundColour);
         slider.setColour(
             juce::Slider::textBoxOutlineColourId,
             borderColour);
     };
 
-    configureRotary(retuneSpeedSlider, juce::Colour(0xff4b8cff));
+    configureRotary(
+        retuneSpeedSlider,
+        pitchAccentColour.withAlpha(0.50f));
     retuneSpeedSlider.setRange(1.0, 100.0, 1.0);
     retuneSpeedSlider.setValue(100.0);
     retuneSpeedSlider.onValueChange = [this] { updatePlaybackSettings(); };
 
-    configureRotary(flexTuneSlider, juce::Colour(0xff27d6a5));
+    configureRotary(
+        flexTuneSlider,
+        juce::Colour(0xffff0000).withAlpha(0.40f));
     flexTuneSlider.setRange(0.0, 100.0, 1.0);
     flexTuneSlider.setValue(50.0);
     flexTuneSlider.setTooltip(
         "0%: full correction. At 100%, corrections fade in between 30 and 60 cents.");
     flexTuneSlider.onValueChange = [this] { updatePlaybackSettings(); };
 
-    configureRotary(naturalVibratoSlider, juce::Colour(0xff9278ff));
+    configureRotary(
+        naturalVibratoSlider,
+        correctedPitchColour.withAlpha(0.40f));
     naturalVibratoSlider.setRange(0.0, 100.0, 1.0);
     naturalVibratoSlider.setValue(30.0);
     naturalVibratoSlider.setTooltip(
@@ -409,7 +484,9 @@ MainComponent::MainComponent()
     naturalVibratoSlider.onValueChange =
         [this] { updatePlaybackSettings(); };
 
-    configureRotary(humanizeSlider, juce::Colour(0xffffbd48));
+    configureRotary(
+        humanizeSlider,
+        juce::Colour(0xffffc34f).withAlpha(0.60f));
     humanizeSlider.setRange(0.0, 100.0, 1.0);
     humanizeSlider.setValue(20.0);
     humanizeSlider.setTooltip(
@@ -419,19 +496,19 @@ MainComponent::MainComponent()
 
     processButton.setColour(
         juce::TextButton::buttonColourId,
-        juce::Colour(0xff3979e8));
+        pitchAccentColour.withAlpha(0.60f));
     processButton.setColour(
         juce::TextButton::textColourOffId,
         juce::Colour(0xffffffff));
     inputButton.setColour(
         juce::TextButton::buttonColourId,
-        juce::Colour(0xff202c40));
+        controlBackgroundColour);
     outputButton.setColour(
         juce::TextButton::buttonColourId,
-        juce::Colour(0xff202c40));
+        controlBackgroundColour);
     settingsButton.setColour(
         juce::TextButton::buttonColourId,
-        juce::Colour(0xff182336));
+        controlBackgroundColour);
     settingsButton.setTooltip("Select or test the audio output device.");
 
     inputButton.onClick = [this] { chooseInputFile(); };
@@ -668,6 +745,8 @@ void MainComponent::timerCallback()
 void MainComponent::paint(juce::Graphics& graphics)
 {
     graphics.fillAll(backgroundColour);
+    if (backgroundImage.isValid())
+        graphics.drawImageAt(backgroundImage, 0, 0);
 
     const auto header =
         getLocalBounds().reduced(20).removeFromTop(44);
@@ -679,16 +758,10 @@ void MainComponent::paint(juce::Graphics& graphics)
     panels.removeFromTop(14);
     const auto knobPanel = panels;
 
-    graphics.setColour(panelColour);
-    graphics.fillRoundedRectangle(header.toFloat(), 10.0f);
-    graphics.fillRoundedRectangle(topPanel.toFloat(), 10.0f);
-    graphics.fillRoundedRectangle(settingsPanel.toFloat(), 10.0f);
-    graphics.fillRoundedRectangle(knobPanel.toFloat(), 10.0f);
-    graphics.setColour(borderColour);
-    graphics.drawRoundedRectangle(header.toFloat(), 10.0f, 1.0f);
-    graphics.drawRoundedRectangle(topPanel.toFloat(), 10.0f, 1.0f);
-    graphics.drawRoundedRectangle(settingsPanel.toFloat(), 10.0f, 1.0f);
-    graphics.drawRoundedRectangle(knobPanel.toFloat(), 10.0f, 1.0f);
+    drawGlassPanel(graphics, header, 16.0f);
+    drawGlassPanel(graphics, topPanel, 16.0f);
+    drawGlassPanel(graphics, settingsPanel, 16.0f);
+    drawGlassPanel(graphics, knobPanel, 18.0f);
 
     if (waveformDisplayArea.isEmpty())
         return;
@@ -724,7 +797,7 @@ void MainComponent::paint(juce::Graphics& graphics)
             3.0f,
             waveformPeaks[i] * maxHeight);
         graphics.setColour(
-            juce::Colour(0xff4b82f1).withAlpha(juce::jlimit(
+            pitchAccentColour.withAlpha(juce::jlimit(
                 0.35f,
                 1.0f,
                 0.35f + 0.65f * waveformPeaks[i])));
@@ -737,8 +810,56 @@ void MainComponent::paint(juce::Graphics& graphics)
     }
 }
 
+void MainComponent::drawGlassPanel(
+    juce::Graphics& graphics,
+    juce::Rectangle<int> bounds,
+    float cornerRadius) const
+{
+    if (bounds.isEmpty() ||
+        !graphics.getClipBounds().intersects(bounds))
+        return;
+
+    graphics.saveState();
+    juce::Path clip;
+    clip.addRoundedRectangle(bounds.toFloat(), cornerRadius);
+    graphics.reduceClipRegion(clip);
+    if (blurredBackgroundImage.isValid())
+        graphics.drawImageAt(blurredBackgroundImage, 0, 0);
+    graphics.restoreState();
+
+    graphics.setColour(borderColour);
+    graphics.drawRoundedRectangle(
+        bounds.toFloat().reduced(0.5f),
+        cornerRadius,
+        1.0f);
+}
+
+void MainComponent::updateBackgroundCache()
+{
+    if (!backgroundImage.isValid() || blurredBackgroundImage.isValid())
+        return;
+
+    const auto blurSource = backgroundImage.rescaled(
+        std::max(1, backgroundImage.getWidth() / 2),
+        std::max(1, backgroundImage.getHeight() / 2),
+        juce::Graphics::highResamplingQuality);
+    auto blurredSource = blurSource.createCopy();
+    juce::ImageConvolutionKernel blurKernel(7);
+    blurKernel.createGaussianBlur(1.5f);
+    blurKernel.applyToImage(
+        blurredSource,
+        blurSource,
+        blurredSource.getBounds());
+    blurredBackgroundImage = blurredSource.rescaled(
+        backgroundImage.getWidth(),
+        backgroundImage.getHeight(),
+        juce::Graphics::highResamplingQuality);
+}
+
 void MainComponent::resized()
 {
+    updateBackgroundCache();
+
     auto area = getLocalBounds().reduced(20);
     auto header = area.removeFromTop(44);
     settingsButton.setBounds(header.removeFromRight(38).reduced(0, 2));
@@ -775,23 +896,28 @@ void MainComponent::resized()
     formatLabel.setBounds(mainArea.removeFromTop(18));
     statusLabel.setBounds(mainArea.removeFromTop(24));
 
-    rootNoteLabel.setBounds(settingsArea.removeFromTop(20));
-    rootNoteBox.setBounds(settingsArea.removeFromTop(30));
+    pitchRangeLabel.setBounds(settingsArea.removeFromTop(20));
+    pitchRangeSlider.setBounds(settingsArea.removeFromTop(28));
+    settingsArea.removeFromTop(8);
+
+    auto noteScaleRow = settingsArea.removeFromTop(57);
+    const int noteScaleGap = 10;
+    auto rootNoteColumn = noteScaleRow.removeFromLeft(
+        (noteScaleRow.getWidth() - noteScaleGap) / 2);
+    noteScaleRow.removeFromLeft(noteScaleGap);
+    auto scaleColumn = noteScaleRow;
+    rootNoteLabel.setBounds(rootNoteColumn.removeFromTop(21));
+    rootNoteBox.setBounds(rootNoteColumn.removeFromTop(30));
+    scaleTypeLabel.setBounds(scaleColumn.removeFromTop(21));
+    scaleTypeBox.setBounds(scaleColumn.removeFromTop(30));
     settingsArea.removeFromTop(7);
-    scaleTypeLabel.setBounds(settingsArea.removeFromTop(20));
-    scaleTypeBox.setBounds(settingsArea.removeFromTop(30));
-    settingsArea.removeFromTop(7);
-    auto lowLatencyRow = settingsArea.removeFromTop(50);
-    lowLatencyToggle.setBounds(
-        lowLatencyRow.removeFromLeft(138).withHeight(28));
+
+    auto lowLatencyRow = settingsArea.removeFromTop(31);
+    lowLatencyToggle.setBounds(lowLatencyRow.removeFromLeft(132));
     lowLatencyLabel.setBounds(lowLatencyRow);
-    settingsArea.removeFromTop(7);
+    settingsArea.removeFromTop(4);
     transposeLabel.setBounds(settingsArea.removeFromTop(20));
     transposeSlider.setBounds(settingsArea.removeFromTop(34));
-    settingsArea.removeFromTop(5);
-    auto pitchRangeRow = settingsArea.removeFromTop(28);
-    pitchRangeLabel.setBounds(pitchRangeRow.removeFromLeft(95));
-    pitchRangeSlider.setBounds(pitchRangeRow);
 
     area.removeFromTop(14);
     auto knobArea = area.reduced(8, 8);
