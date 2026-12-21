@@ -1,10 +1,13 @@
 // main.cpp
+#include <charconv>
 #include <iostream>
 #include <iomanip>
 #include <filesystem>
+#include <string_view>
 #include "wavReader/WavReader.h"
 #include "wavWriter/WavWriter.h"
 #include "dsp/pitchCorrection/AutoPitchCorrector.h"
+#include "dsp/pitchShifter/FullBandPitchShifter.h"
 #include "scale/Scale.h"
 
 using namespace std;
@@ -25,9 +28,42 @@ static filesystem::path getAssetPath(const filesystem::path &exePath)
     return exePath.parent_path() / ".." / ".." / "assets" / "rainbow.wav";
 }
 
+static bool parseTransposeSemitones(
+    int argc,
+    char **argv,
+    int &transposeSemitones)
+{
+    if (argc == 1)
+    {
+        transposeSemitones = 0;
+        return true;
+    }
+
+    if (argc != 3 || string_view(argv[1]) != "--transpose")
+        return false;
+
+    const string_view value(argv[2]);
+    const auto parsed = from_chars(
+        value.data(),
+        value.data() + value.size(),
+        transposeSemitones);
+    return parsed.ec == errc{} &&
+        parsed.ptr == value.data() + value.size() &&
+        transposeSemitones >= -12 &&
+        transposeSemitones <= 12;
+}
+
 // ----- Main function -----
 int main(int argc, char **argv)
 {
+    int transposeSemitones = 0;
+    if (!parseTransposeSemitones(argc, argv, transposeSemitones))
+    {
+        cerr << "Usage: " << argv[0]
+             << " [--transpose -12..12]\n";
+        return 2;
+    }
+
     WavReader reader;
     Scale scale(60, ScaleType::Major);
 
@@ -64,15 +100,28 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    const vector<float> transposedSamples =
+        FullBandPitchShifter::processInterleaved(
+            correction.samples,
+            reader.getChannels(),
+            transposeSemitones);
+    if (transposedSamples.size() != correction.samples.size())
+    {
+        cerr << "Failed to transpose the corrected audio.\n";
+        return 1;
+    }
+
     std::cout << "Output samples: "
-              << correction.samples.size() << '\n';
+              << transposedSamples.size() << '\n';
+    std::cout << "Transpose: "
+              << transposeSemitones << " semitones\n";
     std::cout << "Analyzed frames: "
               << correction.frameAnalysis.size() << '\n';
 
     const bool saved = WavWriter::writeFloatWav(
         "output_3.wav",
         reader.getSampleRate(),
-        correction.samples,
+        transposedSamples,
         reader.getChannels());
 
     if (saved)

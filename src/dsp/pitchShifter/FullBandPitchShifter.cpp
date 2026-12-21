@@ -25,12 +25,17 @@ float wrapPhase(float phase)
     return std::remainder(phase, twoPi);
 }
 
-float hannWindow(size_t index)
+float hannWindow(size_t index, size_t windowSize = fftSize)
 {
     const float position =
         (static_cast<float>(index) + 0.5f) /
-        static_cast<float>(fftSize);
+        static_cast<float>(windowSize);
     return 0.5f * (1.0f - std::cos(twoPi * position));
+}
+
+size_t validStreamingFftOrder(size_t order)
+{
+    return order == 10 || order == 11 ? order : fftOrder;
 }
 }
 
@@ -273,8 +278,14 @@ struct FullBandPitchShifterStream::Impl
     Impl(
         unsigned int configuredChannelCount,
         int configuredSemitones,
-        unsigned int configuredReferenceChannel)
-        : fft(static_cast<int>(fftOrder)),
+        unsigned int configuredReferenceChannel,
+        size_t configuredFftOrder)
+        : fftOrder(validStreamingFftOrder(configuredFftOrder)),
+          fftSize(static_cast<size_t>(1) << fftOrder),
+          analysisHop(fftSize / 4),
+          binCount(fftSize / 2 + 1),
+          outputPadding(fftSize),
+          fft(static_cast<int>(fftOrder)),
           channelCount(configuredChannelCount),
           referenceChannel(configuredReferenceChannel),
           semitones(configuredSemitones),
@@ -283,7 +294,8 @@ struct FullBandPitchShifterStream::Impl
           valid((channelCount == 1 || channelCount == 2) &&
                 referenceChannel < channelCount &&
                 semitones >= -12 &&
-                semitones <= 12)
+                semitones <= 12 &&
+                (configuredFftOrder == 10 || configuredFftOrder == 11))
     {
         fftBuffers.assign(
             channelCount,
@@ -381,7 +393,7 @@ struct FullBandPitchShifterStream::Impl
                     return false;
 
                 fftBuffer[i] =
-                    inputSamples[localSample] * hannWindow(i);
+                    inputSamples[localSample] * hannWindow(i, fftSize);
             }
 
             fft.performRealOnlyForwardTransform(fftBuffer.data(), true);
@@ -534,7 +546,7 @@ struct FullBandPitchShifterStream::Impl
                 const size_t localFrame =
                     outputStart + i - outputBaseFrame;
                 stretchedSamples[localFrame * channelCount + channel] +=
-                    fftBuffer[i] * hannWindow(i);
+                    fftBuffer[i] * hannWindow(i, fftSize);
             }
         }
 
@@ -542,7 +554,7 @@ struct FullBandPitchShifterStream::Impl
         {
             const size_t localFrame =
                 outputStart + i - outputBaseFrame;
-            const float window = hannWindow(i);
+            const float window = hannWindow(i, fftSize);
             stretchedWindowSum[localFrame] += window * window;
         }
         return true;
@@ -799,7 +811,7 @@ struct FullBandPitchShifterStream::Impl
                 if (localSample >= inputSamples.size())
                     return false;
                 fftBuffer[i] =
-                    inputSamples[localSample] * hannWindow(i);
+                    inputSamples[localSample] * hannWindow(i, fftSize);
             }
             fft.performRealOnlyForwardTransform(fftBuffer.data(), true);
             for (size_t bin = 0; bin < binCount; ++bin)
@@ -862,6 +874,11 @@ struct FullBandPitchShifterStream::Impl
         return true;
     }
 
+    size_t fftOrder;
+    size_t fftSize;
+    size_t analysisHop;
+    size_t binCount;
+    size_t outputPadding;
     juce::dsp::FFT fft;
     unsigned int channelCount;
     unsigned int referenceChannel;
@@ -892,11 +909,13 @@ struct FullBandPitchShifterStream::Impl
 FullBandPitchShifterStream::FullBandPitchShifterStream(
     unsigned int channelCount,
     int semitones,
-    unsigned int referenceChannel)
+    unsigned int referenceChannel,
+    size_t configuredFftOrder)
     : impl(std::make_unique<Impl>(
           channelCount,
           semitones,
-          referenceChannel))
+          referenceChannel,
+          configuredFftOrder))
 {
 }
 
