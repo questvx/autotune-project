@@ -637,6 +637,17 @@ void RealtimePlaybackEngine::run(
     const Scale initialScale(
         currentSettings.rootMidi,
         currentSettings.scaleType);
+    PitchSearchRange pitchRange;
+    if (!tryGetPitchSearchRange(
+            currentSettings.minimumPitchMidiNote,
+            currentSettings.maximumPitchMidiNote,
+            pitchRange))
+    {
+        setErrorMessage("The selected voice range is invalid.");
+        workerFinished.store(true, std::memory_order_release);
+        readyToPlay.store(true, std::memory_order_release);
+        return;
+    }
     AutoPitchCorrectorStream corrector(
         channelCount,
         referenceChannel,
@@ -644,8 +655,8 @@ void RealtimePlaybackEngine::run(
         initialScale,
         2048,
         512,
-        50.0f,
-        1000.0f,
+        pitchRange.minimumFrequency,
+        pitchRange.maximumFrequency,
         currentSettings.retuneSpeed,
         true,
         true,
@@ -672,7 +683,14 @@ void RealtimePlaybackEngine::run(
         const Scale scale(
             currentSettings.rootMidi,
             currentSettings.scaleType);
-        if (!corrector.setParameters(
+        if (!tryGetPitchSearchRange(
+                currentSettings.minimumPitchMidiNote,
+                currentSettings.maximumPitchMidiNote,
+                pitchRange) ||
+            !corrector.setFrequencyRange(
+                pitchRange.minimumFrequency,
+                pitchRange.maximumFrequency) ||
+            !corrector.setParameters(
                 scale,
                 currentSettings.retuneSpeed,
                 currentSettings.flexTune,

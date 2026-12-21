@@ -14,6 +14,8 @@ inline constexpr char naturalVibrato[] = "naturalVibrato";
 inline constexpr char humanize[] = "humanize";
 inline constexpr char transpose[] = "transpose";
 inline constexpr char processingMode[] = "processingMode";
+inline constexpr char minimumPitchMidiNote[] = "minimumPitchMidiNote";
+inline constexpr char maximumPitchMidiNote[] = "maximumPitchMidiNote";
 }
 
 class AutoTunePluginProcessor final
@@ -33,6 +35,14 @@ public:
     void processBlock(
         juce::AudioBuffer<float>& buffer,
         juce::MidiBuffer& midiMessages) override;
+    float getLatestPitchFrequency() const noexcept;
+    float getLatestCorrectedPitchFrequency() const noexcept;
+    uint64_t getPitchUpdateCount() const noexcept;
+    int getMinimumPitchMidiNote() const noexcept;
+    int getMaximumPitchMidiNote() const noexcept;
+    bool setPitchSearchRange(
+        int minimumMidiNote,
+        int maximumMidiNote);
 
     bool hasEditor() const override;
     juce::AudioProcessorEditor* createEditor() override;
@@ -61,6 +71,8 @@ private:
     std::atomic<float>* humanizeParameter = nullptr;
     std::atomic<float>* transposeParameter = nullptr;
     std::atomic<float>* processingModeParameter = nullptr;
+    std::atomic<float>* minimumPitchMidiNoteParameter = nullptr;
+    std::atomic<float>* maximumPitchMidiNoteParameter = nullptr;
     std::atomic<int> lastReportedLatencySamples{0};
 
     RealtimePluginDspSettings readDspSettings() const noexcept;

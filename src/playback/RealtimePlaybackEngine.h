@@ -1,6 +1,7 @@
 #pragma once
 
 #include "BoundedAudioFrameQueue.h"
+#include "../dsp/pitchCorrection/PitchSearchRange.h"
 #include "../scale/Scale.h"
 
 #include <atomic>
@@ -21,6 +22,8 @@ struct RealtimePlaybackSettings
     float naturalVibrato = 0.0f;
     float humanize = 0.0f;
     int transposeSemitones = 0;
+    int minimumPitchMidiNote = 31;
+    int maximumPitchMidiNote = 83;
 };
 
 class RealtimePlaybackEngine

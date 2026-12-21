@@ -34,6 +34,12 @@ AutoTunePluginProcessor::AutoTunePluginProcessor()
         parameters.getRawParameterValue(AutoTuneParameterIDs::transpose);
     processingModeParameter =
         parameters.getRawParameterValue(AutoTuneParameterIDs::processingMode);
+    minimumPitchMidiNoteParameter =
+        parameters.getRawParameterValue(
+            AutoTuneParameterIDs::minimumPitchMidiNote);
+    maximumPitchMidiNoteParameter =
+        parameters.getRawParameterValue(
+            AutoTuneParameterIDs::maximumPitchMidiNote);
     jassert(
         rootNoteParameter != nullptr &&
         scaleTypeParameter != nullptr &&
@@ -42,7 +48,9 @@ AutoTunePluginProcessor::AutoTunePluginProcessor()
         naturalVibratoParameter != nullptr &&
         humanizeParameter != nullptr &&
         transposeParameter != nullptr &&
-        processingModeParameter != nullptr);
+        processingModeParameter != nullptr &&
+        minimumPitchMidiNoteParameter != nullptr &&
+        maximumPitchMidiNoteParameter != nullptr);
     startTimer(20);
 }
 
@@ -70,6 +78,18 @@ AutoTunePluginProcessor::createParameterLayout()
         "Scale",
         juce::StringArray{"Major", "Minor"},
         0));
+    layout.add(std::make_unique<juce::AudioParameterInt>(
+        juce::ParameterID{AutoTuneParameterIDs::minimumPitchMidiNote, 1},
+        "Lowest Pitch",
+        lowestSelectablePitchMidiNote,
+        highestSelectablePitchMidiNote,
+        lowestSelectablePitchMidiNote));
+    layout.add(std::make_unique<juce::AudioParameterInt>(
+        juce::ParameterID{AutoTuneParameterIDs::maximumPitchMidiNote, 1},
+        "Highest Pitch",
+        lowestSelectablePitchMidiNote,
+        highestSelectablePitchMidiNote,
+        83));
     layout.add(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{AutoTuneParameterIDs::retuneSpeed, 1},
         "Retune Speed",
@@ -163,10 +183,102 @@ void AutoTunePluginProcessor::processBlock(
         static_cast<size_t>(buffer.getNumSamples()));
 }
 
+float AutoTunePluginProcessor::getLatestPitchFrequency() const noexcept
+{
+    return dsp.getLatestPitchFrequency();
+}
+
+float AutoTunePluginProcessor::getLatestCorrectedPitchFrequency() const noexcept
+{
+    return dsp.getLatestCorrectedPitchFrequency();
+}
+
+uint64_t AutoTunePluginProcessor::getPitchUpdateCount() const noexcept
+{
+    return dsp.getPitchUpdateCount();
+}
+
+int AutoTunePluginProcessor::getMinimumPitchMidiNote() const noexcept
+{
+    return static_cast<int>(
+        minimumPitchMidiNoteParameter->load(std::memory_order_relaxed));
+}
+
+int AutoTunePluginProcessor::getMaximumPitchMidiNote() const noexcept
+{
+    return static_cast<int>(
+        maximumPitchMidiNoteParameter->load(std::memory_order_relaxed));
+}
+
+bool AutoTunePluginProcessor::setPitchSearchRange(
+    int minimumMidiNote,
+    int maximumMidiNote)
+{
+    PitchSearchRange range;
+    if (!tryGetPitchSearchRange(
+            minimumMidiNote,
+            maximumMidiNote,
+            range))
+    {
+        return false;
+    }
+
+    auto* minimumParameter =
+        parameters.getParameter(AutoTuneParameterIDs::minimumPitchMidiNote);
+    auto* maximumParameter =
+        parameters.getParameter(AutoTuneParameterIDs::maximumPitchMidiNote);
+    if (minimumParameter == nullptr || maximumParameter == nullptr)
+        return false;
+
+    const int currentMinimum = getMinimumPitchMidiNote();
+    const int currentMaximum = getMaximumPitchMidiNote();
+    const auto setParameterValue = [](
+                                       juce::RangedAudioParameter* parameter,
+                                       int value)
+    {
+        parameter->beginChangeGesture();
+        parameter->setValueNotifyingHost(
+            parameter->convertTo0to1(static_cast<float>(value)));
+        parameter->endChangeGesture();
+    };
+
+    if (minimumMidiNote > currentMaximum)
+    {
+        if (maximumMidiNote != currentMaximum)
+            setParameterValue(maximumParameter, maximumMidiNote);
+        if (minimumMidiNote != currentMinimum)
+            setParameterValue(minimumParameter, minimumMidiNote);
+    }
+    else if (maximumMidiNote < currentMinimum)
+    {
+        if (minimumMidiNote != currentMinimum)
+            setParameterValue(minimumParameter, minimumMidiNote);
+        if (maximumMidiNote != currentMaximum)
+            setParameterValue(maximumParameter, maximumMidiNote);
+    }
+    else
+    {
+        if (minimumMidiNote != currentMinimum)
+            setParameterValue(minimumParameter, minimumMidiNote);
+        if (maximumMidiNote != currentMaximum)
+            setParameterValue(maximumParameter, maximumMidiNote);
+    }
+
+    return true;
+}
+
 RealtimePluginDspSettings AutoTunePluginProcessor::readDspSettings() const noexcept
 {
     const int scaleIndex = static_cast<int>(
         scaleTypeParameter->load(std::memory_order_relaxed));
+    int minimumPitchMidiNote = getMinimumPitchMidiNote();
+    int maximumPitchMidiNote = getMaximumPitchMidiNote();
+    if (maximumPitchMidiNote <= minimumPitchMidiNote)
+    {
+        if (minimumPitchMidiNote >= highestSelectablePitchMidiNote)
+            minimumPitchMidiNote = highestSelectablePitchMidiNote - 1;
+        maximumPitchMidiNote = minimumPitchMidiNote + 1;
+    }
     return {
         static_cast<int>(
             rootNoteParameter->load(std::memory_order_relaxed)),
@@ -177,7 +289,9 @@ RealtimePluginDspSettings AutoTunePluginProcessor::readDspSettings() const noexc
         humanizeParameter->load(std::memory_order_relaxed),
         static_cast<int>(
             transposeParameter->load(std::memory_order_relaxed)),
-        processingModeParameter->load(std::memory_order_relaxed) >= 0.5f};
+        processingModeParameter->load(std::memory_order_relaxed) >= 0.5f,
+        minimumPitchMidiNote,
+        maximumPitchMidiNote};
 }
 
 void AutoTunePluginProcessor::timerCallback()

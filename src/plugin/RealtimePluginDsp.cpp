@@ -122,6 +122,9 @@ void RealtimePluginDsp::release() noexcept
     sampleRate = 0.0f;
     latencySamples.store(0, std::memory_order_relaxed);
     acknowledgedLatencySamples.store(0, std::memory_order_relaxed);
+    latestPitchFrequency.store(0.0f, std::memory_order_relaxed);
+    latestCorrectedPitchFrequency.store(0.0f, std::memory_order_relaxed);
+    pitchUpdateCount.store(0, std::memory_order_relaxed);
     appliedLowLatencyMode.store(false, std::memory_order_relaxed);
     appliedTransposerBypassed.store(false, std::memory_order_relaxed);
     modeTransitionRequested.store(false, std::memory_order_relaxed);
@@ -155,6 +158,12 @@ void RealtimePluginDsp::setParameters(
         std::memory_order_relaxed);
     transposeSemitones.store(
         settings.transposeSemitones,
+        std::memory_order_relaxed);
+    minimumPitchMidiNote.store(
+        settings.minimumPitchMidiNote,
+        std::memory_order_relaxed);
+    maximumPitchMidiNote.store(
+        settings.maximumPitchMidiNote,
         std::memory_order_relaxed);
     lowLatencyMode.store(
         settings.lowLatencyMode,
@@ -399,6 +408,21 @@ int RealtimePluginDsp::getLatencySamples() const noexcept
     return latencySamples.load(std::memory_order_acquire);
 }
 
+float RealtimePluginDsp::getLatestPitchFrequency() const noexcept
+{
+    return latestPitchFrequency.load(std::memory_order_acquire);
+}
+
+float RealtimePluginDsp::getLatestCorrectedPitchFrequency() const noexcept
+{
+    return latestCorrectedPitchFrequency.load(std::memory_order_acquire);
+}
+
+uint64_t RealtimePluginDsp::getPitchUpdateCount() const noexcept
+{
+    return pitchUpdateCount.load(std::memory_order_acquire);
+}
+
 uint64_t RealtimePluginDsp::getUnderrunFrames() const noexcept
 {
     return underrunFrames.load(std::memory_order_relaxed);
@@ -449,6 +473,10 @@ RealtimePluginDspSettings RealtimePluginDsp::loadParameters() const noexcept
             transposeSemitones.load(std::memory_order_relaxed);
         settings.lowLatencyMode =
             lowLatencyMode.load(std::memory_order_relaxed);
+        settings.minimumPitchMidiNote =
+            minimumPitchMidiNote.load(std::memory_order_relaxed);
+        settings.maximumPitchMidiNote =
+            maximumPitchMidiNote.load(std::memory_order_relaxed);
 
         if (settingsVersion.load(std::memory_order_acquire) == initialVersion)
             return settings;
@@ -488,6 +516,13 @@ bool RealtimePluginDsp::configureStreams(
         : qualityFftOrder;
 
     const Scale scale(settings.rootNote, settings.scaleType);
+    PitchSearchRange pitchRange;
+    if (!tryGetPitchSearchRange(
+            settings.minimumPitchMidiNote,
+            settings.maximumPitchMidiNote,
+            pitchRange))
+        return false;
+
     auto configuredCorrector =
         std::make_unique<AutoPitchCorrectorStream>(
             channelCount,
@@ -496,8 +531,8 @@ bool RealtimePluginDsp::configureStreams(
             scale,
             frameSize,
             hopSize,
-            50.0f,
-            1000.0f,
+            pitchRange.minimumFrequency,
+            pitchRange.maximumFrequency,
             settings.retuneSpeedPercent / 100.0f,
             true,
             true,
@@ -692,7 +727,15 @@ void RealtimePluginDsp::runWorker() noexcept
                 const Scale scale(
                     currentSettings.rootNote,
                     currentSettings.scaleType);
-                if (!corrector->setParameters(
+                PitchSearchRange pitchRange;
+                if (!tryGetPitchSearchRange(
+                        currentSettings.minimumPitchMidiNote,
+                        currentSettings.maximumPitchMidiNote,
+                        pitchRange) ||
+                    !corrector->setFrequencyRange(
+                        pitchRange.minimumFrequency,
+                        pitchRange.maximumFrequency) ||
+                    !corrector->setParameters(
                         scale,
                         currentSettings.retuneSpeedPercent / 100.0f,
                         currentSettings.flexTunePercent / 100.0f,
@@ -712,6 +755,38 @@ void RealtimePluginDsp::runWorker() noexcept
             {
                 failWorker("pitch correction stream failed");
                 return;
+            }
+            const size_t analyzedFrameCount = std::min(
+                correctionOutput.frameAnalysis.size(),
+                correctionOutput.frameDiagnostics.size());
+            const float transposeRatio = std::pow(
+                2.0f,
+                static_cast<float>(currentSettings.transposeSemitones) /
+                    12.0f);
+            for (size_t frame = 0; frame < analyzedFrameCount; ++frame)
+            {
+                const auto& diagnostics =
+                    correctionOutput.frameDiagnostics[frame];
+                const float frequency = diagnostics.voiced &&
+                        std::isfinite(diagnostics.trackedFrequency) &&
+                        diagnostics.trackedFrequency > 0.0f
+                    ? diagnostics.trackedFrequency
+                    : 0.0f;
+                const float correctedFrequency =
+                    frequency > 0.0f &&
+                            std::isfinite(diagnostics.pitchRatio) &&
+                            diagnostics.pitchRatio > 0.0f
+                        ? frequency * diagnostics.pitchRatio * transposeRatio
+                        : 0.0f;
+                latestPitchFrequency.store(
+                    frequency,
+                    std::memory_order_relaxed);
+                latestCorrectedPitchFrequency.store(
+                    std::isfinite(correctedFrequency)
+                        ? correctedFrequency
+                        : 0.0f,
+                    std::memory_order_relaxed);
+                pitchUpdateCount.fetch_add(1, std::memory_order_release);
             }
             if (shouldBypassTransposer(currentSettings))
             {
