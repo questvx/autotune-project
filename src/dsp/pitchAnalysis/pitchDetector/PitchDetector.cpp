@@ -1,14 +1,49 @@
 #include "PitchDetector.h"
-#include <iostream>
 
-PitchResult PitchDetector::detectPitch(const AudioFrame &frame, float sampleRate, float minFrequency, float maxFrequency)
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+bool PitchDetector::prepareRealtime(size_t maximumFrameSize)
 {
-    // std::cout << "\n--- Pitch Detector ---" << std::endl;
-    // std::cout << " Frame size: " << frame.frameSamples.size() << std::endl;
-    // std::cout << "Frequency range: " << minFrequency << " -" << maxFrequency << " Hz" << std::endl;
+    if (maximumFrameSize == 0 ||
+        maximumFrameSize >= correlationResult.max_size() ||
+        maximumFrameSize >= squaredEnergyPrefix.max_size())
+        return false;
 
-    size_t minLag = static_cast<size_t>(sampleRate / maxFrequency);
-    size_t maxLag = static_cast<size_t>(sampleRate / minFrequency);
+    correlationResult.reserve(maximumFrameSize);
+    squaredEnergyPrefix.reserve(maximumFrameSize + 1);
+    return true;
+}
+
+PitchResult PitchDetector::detectPitch(
+    const AudioFrame& frame,
+    float sampleRate,
+    float minFrequency,
+    float maxFrequency,
+    size_t correlationSampleStride)
+{
+    if (correlationSampleStride == 0)
+        return {0.0f, 0.0f};
+
+    const bool containsSignal = std::any_of(
+        frame.frameSamples.begin(),
+        frame.frameSamples.end(),
+        [](float sample)
+        {
+            return std::abs(sample) >
+                std::numeric_limits<float>::epsilon();
+        });
+    if (!containsSignal)
+        return {0.0f, 0.0f};
+
+    if (frame.frameSamples.size() < 2)
+        return {0.0f, 0.0f};
+
+    size_t minLag = static_cast<size_t>(
+        sampleRate / maxFrequency);
+    size_t maxLag = static_cast<size_t>(
+        sampleRate / minFrequency);
 
     // Handle edge case
     if (maxLag >= frame.frameSamples.size())
@@ -16,38 +51,54 @@ PitchResult PitchDetector::detectPitch(const AudioFrame &frame, float sampleRate
         maxLag = frame.frameSamples.size() - 1;
     }
 
-    // Correlation
-    std::vector<float> correlationResult(maxLag - minLag + 1, 0.0f);
-    const float threshold = 0.75f; // Threshold for correlation
-    float correlation = 0.0f;
-    float energy1 = 0.0f;
-    float energy2 = 0.0f;
+    if (minLag == 0 || minLag > maxLag)
+        return {0.0f, 0.0f};
 
-    float normalizedCorrelation = 0.0f;
+    squaredEnergyPrefix.resize(frame.frameSamples.size() + 1);
+    squaredEnergyPrefix[0] = 0.0;
+    for (size_t i = 0; i < frame.frameSamples.size(); ++i)
+    {
+        const double sample = frame.frameSamples[i];
+        squaredEnergyPrefix[i + 1] =
+            squaredEnergyPrefix[i] + sample * sample;
+    }
+
+    correlationResult.resize(maxLag - minLag + 1);
+    const float threshold = 0.75f; // Threshold for correlation
 
     for (size_t lag = minLag; lag <= maxLag; ++lag)
     {
-        correlation = 0.0f;
-        energy1 = 0.0f;
-        energy2 = 0.0f;
-
-        for (size_t i = 0; i < frame.frameSamples.size() - lag; ++i)
+        float correlation = 0.0f;
+        size_t comparedSamples = 0;
+        for (size_t i = 0;
+             i < frame.frameSamples.size() - lag;
+             i += correlationSampleStride)
         {
-            float sample1 = frame.frameSamples[i];
-            float sample2 = frame.frameSamples[i + lag];
-
-            correlation += sample1 * sample2;
-            energy1 += sample1 * sample1;
-            energy2 += sample2 * sample2;
+            correlation += frame.frameSamples[i] *
+                frame.frameSamples[i + lag];
+            ++comparedSamples;
         }
+        if (comparedSamples == 0)
+            continue;
+        correlation *= static_cast<float>(
+            frame.frameSamples.size() - lag) /
+            static_cast<float>(comparedSamples);
 
+        const double energy1 =
+            squaredEnergyPrefix[frame.frameSamples.size() - lag];
+        const double energy2 =
+            squaredEnergyPrefix.back() - squaredEnergyPrefix[lag];
+        float normalizedCorrelation = 0.0f;
         if (energy1 > 0.0f && energy2 > 0.0f)
         {
-            normalizedCorrelation = correlation / (sqrt(energy1 * energy2));
+            normalizedCorrelation = static_cast<float>(
+                correlation / std::sqrt(energy1 * energy2));
         }
-        else
+        if (correlationSampleStride > 1)
         {
-            normalizedCorrelation = 0.0f;
+            normalizedCorrelation = std::max(
+                -1.0f,
+                std::min(1.0f, normalizedCorrelation));
         }
         correlationResult[lag - minLag] = normalizedCorrelation;
     }
@@ -92,7 +143,6 @@ PitchResult PitchDetector::detectPitch(const AudioFrame &frame, float sampleRate
 
     if (maxCorrelation < threshold)
     {
-        std::cout << " BELOW THRESHOLD " << maxCorrelation << std::endl;
         return PitchResult{0.0f, maxCorrelation};
     }
 

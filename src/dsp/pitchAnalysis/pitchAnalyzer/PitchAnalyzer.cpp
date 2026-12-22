@@ -4,12 +4,18 @@
 #include "../cents/Cents.h"
 #include "../pitchToNote/TargetNote.h"
 
+bool PitchAnalyzer::prepareRealtime(size_t maximumFrameSize)
+{
+    return pitchDetector.prepareRealtime(maximumFrameSize);
+}
+
 PitchAnalysisResult PitchAnalyzer::analyze(
     const AudioFrame& frame,
     float sampleRate,
     float minFrequency,
     float maxFrequency,
-    const Scale& scale)
+    const Scale& scale,
+    size_t correlationSampleStride)
 {
     PitchAnalysisResult result;
     result.note = {-1, "Invalid", 0.0f};
@@ -20,7 +26,8 @@ PitchAnalysisResult PitchAnalyzer::analyze(
         frame,
         sampleRate,
         minFrequency,
-        maxFrequency
+        maxFrequency,
+        correlationSampleStride
     );
 
     // 2. Convert detected frequency to note
