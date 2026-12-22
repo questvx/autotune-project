@@ -56,6 +56,14 @@ juce_add_gui_app(
 
 juce_generate_juce_header(AutoTuneStandalone)
 
+juce_add_binary_data(
+    AutoTuneGuiAssets
+    SOURCES
+        resources/autotune-background-2.png
+        resources/fonts/Audiowide-Regular.ttf
+        resources/fonts/Oxanium-SemiBold.ttf
+)
+
 target_sources(
     AutoTuneStandalone
     PRIVATE
@@ -84,8 +92,23 @@ target_link_libraries(
         juce::juce_audio_utils
         juce::juce_gui_extra
         juce::juce_dsp
+        AutoTuneGuiAssets
         juce::juce_recommended_config_flags
         juce::juce_recommended_warning_flags
+)
+
+add_custom_command(
+    TARGET AutoTuneStandalone
+    POST_BUILD
+    COMMAND
+        ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/OFL-Audiowide.txt"
+        "$<TARGET_FILE_DIR:AutoTuneStandalone>/OFL-Audiowide.txt"
+    COMMAND
+        ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/OFL-Oxanium.txt"
+        "$<TARGET_FILE_DIR:AutoTuneStandalone>/OFL-Oxanium.txt"
+    VERBATIM
 )
 
 juce_add_plugin(
@@ -125,6 +148,7 @@ target_link_libraries(
     PRIVATE
         juce::juce_audio_utils
         juce::juce_dsp
+        AutoTuneGuiAssets
         juce::juce_recommended_config_flags
         juce::juce_recommended_warning_flags
 )
@@ -133,6 +157,23 @@ target_compile_definitions(
     AutoTuneVST3
     PUBLIC
         JUCE_VST3_CAN_REPLACE_VST2=0
+)
+
+add_custom_command(
+    TARGET AutoTuneVST3_VST3
+    POST_BUILD
+    COMMAND
+        ${CMAKE_COMMAND} -E make_directory
+        "$<TARGET_FILE_DIR:AutoTuneVST3_VST3>/../Resources"
+    COMMAND
+        ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/OFL-Audiowide.txt"
+        "$<TARGET_FILE_DIR:AutoTuneVST3_VST3>/../Resources/OFL-Audiowide.txt"
+    COMMAND
+        ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/OFL-Oxanium.txt"
+        "$<TARGET_FILE_DIR:AutoTuneVST3_VST3>/../Resources/OFL-Oxanium.txt"
+    VERBATIM
 )
 
 include(CTest)

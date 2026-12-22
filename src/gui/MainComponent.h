@@ -38,6 +38,11 @@ private:
     void updatePlaybackControls();
     void updateProcessButton();
     void updatePlaybackSettings();
+    void updateBackgroundCache();
+    void drawGlassPanel(
+        juce::Graphics& graphics,
+        juce::Rectangle<int> bounds,
+        float cornerRadius) const;
     juce::Label titleLabel;
     juce::Label subtitleLabel;
     juce::Label inputLabel;
@@ -65,6 +70,8 @@ private:
     juce::ToggleButton lowLatencyToggle{"Low latency"};
 
     juce::LookAndFeel_V4 lookAndFeel;
+    juce::Image backgroundImage;
+    juce::Image blurredBackgroundImage;
     juce::Slider pitchRangeSlider;
     juce::Slider retuneSpeedSlider;
     juce::Slider flexTuneSlider;
