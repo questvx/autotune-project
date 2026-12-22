@@ -19,8 +19,9 @@ inline constexpr char maximumPitchMidiNote[] = "maximumPitchMidiNote";
 }
 
 class AutoTunePluginProcessor final
-    : public juce::AudioProcessor,
-      private juce::Timer
+    : public juce::AudioProcessor
+    , private juce::AudioProcessorValueTreeState::Listener
+    , private juce::Timer
 {
 public:
     AutoTunePluginProcessor();
@@ -62,7 +63,14 @@ public:
     void setStateInformation(const void* data, int sizeInBytes) override;
 
 private:
+    void parameterChanged(
+        const juce::String& parameterID,
+        float newValue) override;
+    void applyPendingProcessingModeChange();
+    void timerCallback() override;
+
     RealtimePluginDsp dsp;
+    std::atomic<bool> transportPlaying{false};
     std::atomic<float>* rootNoteParameter = nullptr;
     std::atomic<float>* scaleTypeParameter = nullptr;
     std::atomic<float>* retuneSpeedParameter = nullptr;
@@ -73,10 +81,8 @@ private:
     std::atomic<float>* processingModeParameter = nullptr;
     std::atomic<float>* minimumPitchMidiNoteParameter = nullptr;
     std::atomic<float>* maximumPitchMidiNoteParameter = nullptr;
-    std::atomic<int> lastReportedLatencySamples{0};
 
     RealtimePluginDspSettings readDspSettings() const noexcept;
-    void timerCallback() override;
 
     static juce::AudioProcessorValueTreeState::ParameterLayout
         createParameterLayout();

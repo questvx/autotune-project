@@ -51,12 +51,18 @@ AutoTunePluginProcessor::AutoTunePluginProcessor()
         processingModeParameter != nullptr &&
         minimumPitchMidiNoteParameter != nullptr &&
         maximumPitchMidiNoteParameter != nullptr);
-    startTimer(20);
+    parameters.addParameterListener(
+        AutoTuneParameterIDs::processingMode,
+        this);
+    startTimerHz(60);
 }
 
 AutoTunePluginProcessor::~AutoTunePluginProcessor()
 {
     stopTimer();
+    parameters.removeParameterListener(
+        AutoTuneParameterIDs::processingMode,
+        this);
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout
@@ -145,10 +151,11 @@ void AutoTunePluginProcessor::prepareToPlay(
         static_cast<unsigned int>(getTotalNumInputChannels()),
         samplesPerBlock,
         settings);
+    if (prepared)
+        dsp.setActiveMode(settings.lowLatencyMode);
     const int latency = prepared ? dsp.getLatencySamples() : 0;
     setLatencySamples(latency);
-    lastReportedLatencySamples.store(latency, std::memory_order_release);
-    dsp.acknowledgeLatencyChange(latency);
+    transportPlaying.store(false, std::memory_order_release);
     if (!prepared)
         juce::Logger::writeToLog("AutoTune VST could not prepare its DSP.");
 }
@@ -176,11 +183,54 @@ void AutoTunePluginProcessor::processBlock(
     juce::ScopedNoDenormals noDenormals;
     midiMessages.clear();
 
+    bool isPlaying = true;
+    if (auto* hostPlayHead = getPlayHead())
+    {
+        if (const auto position = hostPlayHead->getPosition())
+            isPlaying = position->getIsPlaying();
+    }
+    transportPlaying.store(isPlaying, std::memory_order_release);
+
     dsp.setParameters(readDspSettings());
     dsp.processBlock(
         buffer.getArrayOfWritePointers(),
         static_cast<unsigned int>(buffer.getNumChannels()),
         static_cast<size_t>(buffer.getNumSamples()));
+}
+
+void AutoTunePluginProcessor::timerCallback()
+{
+    applyPendingProcessingModeChange();
+}
+
+void AutoTunePluginProcessor::parameterChanged(
+    const juce::String& parameterID,
+    float)
+{
+    if (parameterID != AutoTuneParameterIDs::processingMode)
+        return;
+
+    if (auto* messageManager =
+            juce::MessageManager::getInstanceWithoutCreating();
+        messageManager != nullptr &&
+        messageManager->isThisTheMessageThread())
+    {
+        applyPendingProcessingModeChange();
+    }
+}
+
+void AutoTunePluginProcessor::applyPendingProcessingModeChange()
+{
+    if (transportPlaying.load(std::memory_order_acquire))
+        return;
+
+    const bool requestedLowLatencyMode =
+        processingModeParameter->load(std::memory_order_relaxed) >= 0.5f;
+    if (requestedLowLatencyMode != dsp.isLowLatencyModeActive())
+    {
+        dsp.setActiveMode(requestedLowLatencyMode);
+        setLatencySamples(dsp.getLatencySamples());
+    }
 }
 
 float AutoTunePluginProcessor::getLatestPitchFrequency() const noexcept
@@ -294,22 +344,6 @@ RealtimePluginDspSettings AutoTunePluginProcessor::readDspSettings() const noexc
         maximumPitchMidiNote};
 }
 
-void AutoTunePluginProcessor::timerCallback()
-{
-    const int latency = dsp.getLatencySamples();
-    const int lastReported =
-        lastReportedLatencySamples.load(std::memory_order_acquire);
-    if (latency != lastReported)
-    {
-        setLatencySamples(latency);
-        lastReportedLatencySamples.store(
-            latency,
-            std::memory_order_release);
-    }
-
-    dsp.acknowledgeLatencyChange(latency);
-}
-
 bool AutoTunePluginProcessor::hasEditor() const
 {
     return true;
@@ -322,7 +356,10 @@ juce::AudioProcessorEditor* AutoTunePluginProcessor::createEditor()
 
 double AutoTunePluginProcessor::getTailLengthSeconds() const
 {
-    return 0.0;
+    const double sampleRate = getSampleRate();
+    return sampleRate > 0.0
+        ? static_cast<double>(dsp.getLatencySamples()) / sampleRate
+        : 0.0;
 }
 
 bool AutoTunePluginProcessor::acceptsMidi() const
