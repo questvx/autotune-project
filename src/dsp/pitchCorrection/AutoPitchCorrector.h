@@ -88,7 +88,10 @@ public:
         bool phaseContinuityEnabled = true,
         float flexTune = 0.0f,
         float naturalVibrato = 0.0f,
-        float humanize = 0.0f);
+        float humanize = 0.0f,
+        int transposeSemitones = 0,
+        bool frameLookaheadStabilization = true,
+        size_t pitchDetectionSampleStride = 1);
     ~AutoPitchCorrectorStream();
 
     AutoPitchCorrectorStream(const AutoPitchCorrectorStream&) = delete;
@@ -99,6 +102,9 @@ public:
         AutoPitchCorrectorStream&&) noexcept;
 
     bool isValid() const;
+    bool prepareRealtime(
+        size_t maximumInputFrames,
+        AutoPitchCorrectionResult& output);
     bool processBlock(
         const std::vector<float>& interleavedInput,
         AutoPitchCorrectionResult& output);
@@ -108,7 +114,9 @@ public:
         float flexTune,
         float naturalVibrato,
         float humanize);
+    bool setTransposeSemitones(int transposeSemitones);
     bool setFrequencyRange(float minFrequency, float maxFrequency);
+    void reset() noexcept;
     bool finish(AutoPitchCorrectionResult& output);
 
 private:

@@ -12,17 +12,82 @@ std::vector<float> PSOLAProcessor::process(
     float pitchRatio,
     int period)
 {
+    std::vector<float> output;
+    std::vector<int> analysisMarks;
+    std::vector<float> paddedOutput;
+    std::vector<float> windowSum;
+    std::vector<float> grainScratch;
+    std::vector<float> sourceGrainScratch;
+    if (!samples.empty() && period > 0 && std::isfinite(pitchRatio) &&
+        pitchRatio > 0.0f)
+    {
+        const double halfLength =
+            std::ceil(static_cast<double>(period) / pitchRatio);
+        if (std::isfinite(halfLength) &&
+            halfLength <= static_cast<double>(
+                std::numeric_limits<size_t>::max() / 2))
+        {
+            const size_t half = static_cast<size_t>(halfLength);
+            const size_t padding = half;
+            if (padding <=
+                (std::numeric_limits<size_t>::max() -
+                 samples.size() - 1) / 2)
+            {
+                paddedOutput.reserve(samples.size() + 2 * padding + 1);
+                windowSum.reserve(samples.size() + 2 * padding + 1);
+                grainScratch.reserve(2 * half + 1);
+                sourceGrainScratch.reserve(
+                    static_cast<size_t>(period) * 2 + 1);
+                analysisMarks.reserve(pitchMarks.size());
+                output.reserve(samples.size());
+            }
+        }
+    }
+    if (!processRealtime(
+            samples,
+            pitchMarks,
+            pitchRatio,
+            period,
+            output,
+            analysisMarks,
+            paddedOutput,
+            windowSum,
+            grainScratch,
+            sourceGrainScratch))
+        output.clear();
+    return output;
+}
+
+bool PSOLAProcessor::processRealtime(
+    const std::vector<float>& samples,
+    const std::vector<int>& pitchMarks,
+    float pitchRatio,
+    int period,
+    std::vector<float>& result,
+    std::vector<int>& analysisMarks,
+    std::vector<float>& output,
+    std::vector<float>& windowSum,
+    std::vector<float>& grainScratch,
+    std::vector<float>& sourceGrainScratch)
+{
+    result.clear();
+    analysisMarks.clear();
+    output.clear();
+    windowSum.clear();
+    grainScratch.clear();
+    sourceGrainScratch.clear();
+
     if (samples.empty() ||
         pitchMarks.empty() ||
         !std::isfinite(pitchRatio) ||
         pitchRatio <= 0.0f ||
         period <= 0)
     {
-        return {};
+        return false;
     }
 
-    std::vector<int> analysisMarks;
-    analysisMarks.reserve(pitchMarks.size());
+    if (analysisMarks.capacity() < pitchMarks.size())
+        return false;
     for (int pitchMark : pitchMarks)
     {
         if (pitchMark >= 0 &&
@@ -33,7 +98,7 @@ std::vector<float> PSOLAProcessor::process(
     }
 
     if (analysisMarks.empty())
-        return {};
+        return false;
 
     std::sort(analysisMarks.begin(), analysisMarks.end());
     analysisMarks.erase(
@@ -46,7 +111,7 @@ std::vector<float> PSOLAProcessor::process(
         synthesisPeriod < 1.0 ||
         synthesisPeriod >
             static_cast<double>(std::numeric_limits<size_t>::max() / 2))
-        return {};
+        return false;
 
     const size_t synthesisHalfLength =
         static_cast<size_t>(std::ceil(synthesisPeriod));
@@ -54,11 +119,20 @@ std::vector<float> PSOLAProcessor::process(
     if (samples.size() == std::numeric_limits<size_t>::max() ||
         padding >
             (std::numeric_limits<size_t>::max() - samples.size() - 1) / 2)
-        return {};
+        return false;
 
     const size_t paddedSize = samples.size() + 2 * padding + 1;
-    std::vector<float> output(paddedSize, 0.0f);
-    std::vector<float> windowSum(paddedSize, 0.0f);
+    const size_t grainSize = 2 * synthesisHalfLength + 1;
+    const size_t sourceGrainSize =
+        static_cast<size_t>(period) * 2 + 1;
+    if (output.capacity() < paddedSize ||
+        windowSum.capacity() < paddedSize ||
+        grainScratch.capacity() < grainSize ||
+        sourceGrainScratch.capacity() < sourceGrainSize ||
+        result.capacity() < samples.size())
+        return false;
+    output.assign(paddedSize, 0.0f);
+    windowSum.assign(paddedSize, 0.0f);
 
     double outputPosition = analysisMarks.front();
     size_t sourceMarkIndex = 0;
@@ -91,15 +165,13 @@ std::vector<float> PSOLAProcessor::process(
                 ++sourceMarkIndex;
         }
 
-        std::vector<float> grain =
-            PSOLAGrain::extract(
+        if (!PSOLAGrain::extract(
                 samples,
                 analysisMarks[sourceMarkIndex],
                 period,
-                synthesisHalfLength
-            );
-
-        if (grain.empty())
+                synthesisHalfLength,
+                grainScratch,
+                sourceGrainScratch))
         {
             outputPosition += synthesisPeriod;
             continue;
@@ -107,13 +179,13 @@ std::vector<float> PSOLAProcessor::process(
 
         const size_t outputStart = roundedPosition;
 
-        for (size_t i = 0; i < grain.size(); ++i)
+        for (size_t i = 0; i < grainScratch.size(); ++i)
         {
             const size_t outputIndex = outputStart + i;
 
-            output[outputIndex] += grain[i];
+            output[outputIndex] += grainScratch[i];
             windowSum[outputIndex] +=
-                PSOLAGrain::hannWindow(i, grain.size());
+                PSOLAGrain::hannWindow(i, grainScratch.size());
         }
 
         outputPosition += synthesisPeriod;
@@ -125,7 +197,10 @@ std::vector<float> PSOLAProcessor::process(
             output[i] /= windowSum[i];
     }
 
-    return std::vector<float>(
+    result.resize(samples.size());
+    std::copy_n(
         output.begin() + static_cast<std::ptrdiff_t>(padding),
-        output.begin() + static_cast<std::ptrdiff_t>(padding + samples.size()));
+        samples.size(),
+        result.begin());
+    return true;
 }

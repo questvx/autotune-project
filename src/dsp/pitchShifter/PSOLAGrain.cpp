@@ -11,7 +11,7 @@ std::vector<float> PSOLAGrain::extract(
     size_t synthesisHalfLength)
 {
     std::vector<float> grain;
-
+    std::vector<float> sourceGrain;
     if (samples.empty() ||
         pitchMark < 0 ||
         static_cast<size_t>(pitchMark) >= samples.size() ||
@@ -22,16 +22,59 @@ std::vector<float> PSOLAGrain::extract(
         return grain;
     }
 
+    const size_t sourceGrainSize =
+        static_cast<size_t>(analysisPeriod) * 2 + 1;
+    const size_t grainSize = synthesisHalfLength * 2 + 1;
+    grain.reserve(grainSize);
+    sourceGrain.reserve(sourceGrainSize);
+    if (!extract(
+            samples,
+            pitchMark,
+            analysisPeriod,
+            synthesisHalfLength,
+            grain,
+            sourceGrain))
+    {
+        grain.clear();
+    }
+    return grain;
+}
+
+bool PSOLAGrain::extract(
+    const std::vector<float>& samples,
+    int pitchMark,
+    int analysisPeriod,
+    size_t synthesisHalfLength,
+    std::vector<float>& grain,
+    std::vector<float>& sourceGrain)
+{
+    grain.clear();
+    sourceGrain.clear();
+
+    if (samples.empty() ||
+        pitchMark < 0 ||
+        static_cast<size_t>(pitchMark) >= samples.size() ||
+        analysisPeriod <= 0 ||
+        synthesisHalfLength == 0 ||
+        synthesisHalfLength > grain.max_size() / 2)
+    {
+        return false;
+    }
+
     const size_t maximumGrainSize = grain.max_size();
     const size_t analysisRadiusSize =
         static_cast<size_t>(analysisPeriod);
     if (analysisRadiusSize > (maximumGrainSize - 1) / 2 ||
         synthesisHalfLength > (maximumGrainSize - 1) / 2)
-        return grain;
+        return false;
 
     const size_t sourceGrainSize = analysisRadiusSize * 2 + 1;
     const size_t grainSize = synthesisHalfLength * 2 + 1;
-    std::vector<float> sourceGrain(sourceGrainSize, 0.0f);
+    if (grain.capacity() < grainSize ||
+        sourceGrain.capacity() < sourceGrainSize)
+        return false;
+    grain.resize(grainSize);
+    sourceGrain.resize(sourceGrainSize, 0.0f);
     const long long start =
         static_cast<long long>(pitchMark) - analysisPeriod;
 
@@ -46,7 +89,6 @@ std::vector<float> PSOLAGrain::extract(
 
     }
 
-    grain.reserve(grainSize);
     const double analysisRadius = static_cast<double>(analysisPeriod);
     const double synthesisRadius =
         static_cast<double>(synthesisHalfLength);
@@ -75,10 +117,10 @@ std::vector<float> PSOLAGrain::extract(
         const float sample = sourceGrain[leftIndex] +
             (sourceGrain[rightIndex] - sourceGrain[leftIndex]) * fraction;
 
-        grain.push_back(sample * hannWindow(i, grainSize));
+        grain[i] = sample * hannWindow(i, grainSize);
     }
 
-    return grain;
+    return true;
 }
 
 float PSOLAGrain::hannWindow(size_t index, size_t size)

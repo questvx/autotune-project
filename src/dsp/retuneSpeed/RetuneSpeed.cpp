@@ -18,3 +18,8 @@ float RetuneSpeed::process(float targetCorrection, float response)
 
     return currentCorrection;
 }
+
+void RetuneSpeed::reset() noexcept
+{
+    currentCorrection = 0.0f;
+}

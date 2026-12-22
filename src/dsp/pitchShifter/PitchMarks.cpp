@@ -9,17 +9,28 @@ std::vector<int> PitchMarks::detect(
     float sampleRate)
 {
     std::vector<int> marks;
+    detect(samples, frequency, sampleRate, marks);
+    return marks;
+}
+
+void PitchMarks::detect(
+    const std::vector<float>& samples,
+    float frequency,
+    float sampleRate,
+    std::vector<int>& marks)
+{
+    marks.clear();
 
     if (samples.empty() ||
         frequency <= 0.0f ||
         sampleRate <= 0.0f)
     {
-        return marks;
+        return;
     }
 
     const float period = sampleRate / frequency;
     if (!std::isfinite(period) || period <= 0.0f)
-        return marks;
+        return;
 
     int searchRadius = static_cast<int>(period * 0.1f);
     int firstSearchEnd = samples.size() - 1 >
@@ -104,5 +115,4 @@ std::vector<int> PitchMarks::detect(
         currentPosition = static_cast<float>(bestPosition) + period;
     }
 
-    return marks;
 }
