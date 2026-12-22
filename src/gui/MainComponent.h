@@ -52,9 +52,7 @@ private:
     juce::Label retuneSpeedLabel;
     juce::Label formatLabel;
     juce::Label statusLabel;
-    juce::Label pitchRangeLabel;
     juce::Label transposeLabel;
-    juce::Label lowLatencyLabel;
     juce::Label flexTuneLabel;
     juce::Label naturalVibratoLabel;
     juce::Label humanizeLabel;
@@ -67,12 +65,10 @@ private:
     juce::TextButton settingsButton{"Settings"};
     juce::ComboBox rootNoteBox;
     juce::ComboBox scaleTypeBox;
-    juce::ToggleButton lowLatencyToggle{"Low latency"};
 
     juce::LookAndFeel_V4 lookAndFeel;
     juce::Image backgroundImage;
     juce::Image blurredBackgroundImage;
-    juce::Slider pitchRangeSlider;
     juce::Slider retuneSpeedSlider;
     juce::Slider flexTuneSlider;
     juce::Slider naturalVibratoSlider;
